@@ -186,6 +186,7 @@ export const SettingsPanel: React.FC = () => {
           <SliderField
             label="Hover Delay"
             description="How long to hold focus on a card before expanding."
+            layout="below"
             value={settings.hoverDelayMs}
             min={500}
             max={3000}
@@ -200,6 +201,8 @@ export const SettingsPanel: React.FC = () => {
           <DropdownItem
             label="HowLongToBeat Time"
             description="Show completion time estimates inside the preview card."
+            layout="below"
+            childrenContainerWidth="max"
             rgOptions={HLTB_OPTIONS}
             selectedOption={settings.hltbDisplay}
             onChange={(opt) =>
@@ -214,6 +217,8 @@ export const SettingsPanel: React.FC = () => {
           <DropdownItem
             label="Card Position"
             description="Anchor over the focused tile, center on screen, or pin to a corner."
+            layout="below"
+            childrenContainerWidth="max"
             rgOptions={POSITION_OPTIONS}
             selectedOption={settings.cardPosition}
             onChange={(opt) =>
@@ -225,6 +230,7 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <SliderField
             label="Card Width"
+            layout="below"
             value={settings.cardWidth}
             min={280}
             max={900}
@@ -239,6 +245,8 @@ export const SettingsPanel: React.FC = () => {
           <DropdownItem
             label="Card Height"
             description="Auto sizes the card to fit its content; Manual sets a fixed height."
+            layout="below"
+            childrenContainerWidth="max"
             rgOptions={HEIGHT_MODE_OPTIONS}
             selectedOption={settings.cardHeightMode}
             onChange={(opt) =>
@@ -251,6 +259,7 @@ export const SettingsPanel: React.FC = () => {
           <PanelSectionRow>
             <SliderField
               label="Manual Height"
+              layout="below"
               value={settings.cardHeight}
               min={240}
               max={720}
@@ -266,6 +275,7 @@ export const SettingsPanel: React.FC = () => {
           <SliderField
             label="Description Lines"
             description="Set to 0 to hide the description."
+            layout="below"
             value={settings.descriptionLines}
             min={0}
             max={8}
@@ -298,6 +308,8 @@ export const SettingsPanel: React.FC = () => {
             <DropdownItem
               label="Quick Action Button"
               description="Controller button to trigger Play / Install while preview is open."
+              layout="below"
+              childrenContainerWidth="max"
               rgOptions={ACTION_SHORTCUT_OPTIONS}
               selectedOption={settings.actionShortcut}
               onChange={(opt) =>
@@ -342,6 +354,7 @@ export const SettingsPanel: React.FC = () => {
           <PanelSectionRow>
             <SliderField
               label="Trailer Volume"
+              layout="below"
               value={Math.round(settings.trailerVolume * 100)}
               min={5}
               max={100}
@@ -357,6 +370,7 @@ export const SettingsPanel: React.FC = () => {
           <SliderField
             label="Max Trailer Resolution"
             description="480p is recommended for fast startup on Steam Deck."
+            layout="below"
             value={resIndex}
             min={0}
             max={RESOLUTION_OPTIONS.length - 1}
