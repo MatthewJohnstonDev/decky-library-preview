@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { FaDownload, FaPlay, FaTrophy } from "react-icons/fa";
+import { FaDownload, FaPlay, FaStore, FaTrophy } from "react-icons/fa";
 import type {
   AchievementProgress,
   CardTarget,
@@ -11,10 +11,14 @@ import type {
 } from "../types";
 import { computePreviewPosition } from "../utils/positioning";
 import {
+  formatDiskSize,
   formatHltbDisplay,
   formatPlaytime,
   formatReviewCount,
   getActionShortcutLabel,
+  getDeckBadgeInfo,
+  getMuteShortcutLabel,
+  getProtonDbBadgeInfo,
   getReviewSentiment,
 } from "../utils/reviewHelpers";
 import { TrailerPlayer } from "./TrailerPlayer";
@@ -27,6 +31,7 @@ interface PreviewCardProps {
   hltb: HltbData | null;
   achievements?: AchievementProgress | null;
   minHoverElapsed: boolean;
+  trailerMutedOverride?: boolean | null;
   settings: PluginSettings;
   onPrimaryAction?: () => void;
   onRevealedChange?: (revealed: boolean) => void;
@@ -40,6 +45,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   hltb,
   achievements,
   minHoverElapsed,
+  trailerMutedOverride,
   settings,
   onPrimaryAction,
   onRevealedChange,
@@ -141,6 +147,20 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   );
   const reviewCountLabel = formatReviewCount(preview?.totalReviews ?? 0);
   const hltbLabel = formatHltbDisplay(hltb, settings.hltbDisplay);
+  const effectiveDeckCategory =
+    preview?.deckCategory || localOverview?.deckCategory || 0;
+  const deckBadge = settings.showCompatibilityBadges
+    ? getDeckBadgeInfo(effectiveDeckCategory)
+    : null;
+  const protonBadge =
+    settings.showCompatibilityBadges && !isNonSteam
+      ? getProtonDbBadgeInfo(preview?.protondbTier)
+      : null;
+  const diskSizeLabel = localOverview?.isInstalled
+    ? formatDiskSize(localOverview.sizeOnDiskBytes)
+    : null;
+  const effectiveMuted = trailerMutedOverride ?? settings.muteTrailer;
+  const muteShortcutLabel = getMuteShortcutLabel(settings.muteShortcut);
 
   let metacriticClass = "dlp-metacritic";
   if (
@@ -191,9 +211,12 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
         <TrailerPlayer
           trailer={preview?.trailer ?? null}
           posterCandidates={posterCandidates}
+          screenshots={preview?.screenshots}
+          screenshotSlideshow={settings.screenshotSlideshow && !isNonSteam}
           fallbackTitle={title}
           autoPlay={settings.autoPlayTrailer && !isNonSteam}
-          muted={settings.muteTrailer || !isRevealed}
+          muted={effectiveMuted || !isRevealed}
+          muteShortcutLabel={muteShortcutLabel}
           volume={settings.trailerVolume}
           maxResolution={settings.maxResolution}
           onReadyStateChange={setTrailerState}
@@ -236,12 +259,25 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
               </span>
             )}
 
-            {preview?.metacriticScore !== null &&
+            {settings.showMetacritic &&
+              preview?.metacriticScore !== null &&
               preview?.metacriticScore !== undefined && (
                 <span className={metacriticClass} title="Metacritic">
                   {preview.metacriticScore}
                 </span>
               )}
+
+            {deckBadge && (
+              <span className={`dlp-deck-pill dlp-deck-${deckBadge.tone}`}>
+                {deckBadge.label}
+              </span>
+            )}
+
+            {protonBadge && (
+              <span className={`dlp-proton-pill dlp-proton-${protonBadge.tier}`}>
+                {protonBadge.label}
+              </span>
+            )}
 
             {preview?.genres?.slice(0, 3).map((genre) => (
               <span key={genre} className="dlp-genre-tag">
@@ -265,29 +301,32 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
               </p>
             ))}
 
-          {!isNonSteam && achievements && achievements.total > 0 && (
-            <div
-              className={`dlp-achievements${
-                achievements.percent === 100 ? " dlp-ach-complete" : ""
-              }`}
-            >
-              <div className="dlp-ach-header">
-                <span className="dlp-ach-label">
-                  <FaTrophy size={10} />
-                  <span>
-                    {achievements.achieved} / {achievements.total} Achievements
+          {settings.showAchievements &&
+            !isNonSteam &&
+            achievements &&
+            achievements.total > 0 && (
+              <div
+                className={`dlp-achievements${
+                  achievements.percent === 100 ? " dlp-ach-complete" : ""
+                }`}
+              >
+                <div className="dlp-ach-header">
+                  <span className="dlp-ach-label">
+                    <FaTrophy size={10} />
+                    <span>
+                      {achievements.achieved} / {achievements.total} Achievements
+                    </span>
                   </span>
-                </span>
-                <span className="dlp-ach-percent">{achievements.percent}%</span>
+                  <span className="dlp-ach-percent">{achievements.percent}%</span>
+                </div>
+                <div className="dlp-ach-bar">
+                  <div
+                    className="dlp-ach-fill"
+                    style={{ width: `${achievements.percent}%` }}
+                  />
+                </div>
               </div>
-              <div className="dlp-ach-bar">
-                <div
-                  className="dlp-ach-fill"
-                  style={{ width: `${achievements.percent}%` }}
-                />
-              </div>
-            </div>
-          )}
+            )}
 
           {(settings.showActionButton ||
             localOverview ||
@@ -305,6 +344,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                       </span>
                     </span>
                     <span>· {formatPlaytime(localOverview.minutesPlayedForever)}</span>
+                    {diskSizeLabel && <span>· {diskSizeLabel}</span>}
                   </>
                 ) : (
                   <span>{preview?.developers.join(", ")}</span>
@@ -312,15 +352,24 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
               </div>
 
               {settings.showActionButton && target.appId > 0 && (() => {
+                const isOwned = Boolean(localOverview || isNonSteam);
                 const canPlay = Boolean(localOverview?.isInstalled || isNonSteam);
                 const shortcutLabel = getActionShortcutLabel(settings.actionShortcut);
+                const actionClass = !isOwned
+                  ? "dlp-action-store"
+                  : canPlay
+                    ? "dlp-action-play"
+                    : "dlp-action-install";
+                const actionText = !isOwned
+                  ? "View in Store"
+                  : canPlay
+                    ? "Play"
+                    : "Install";
                 return (
                   <button
                     type="button"
                     tabIndex={-1}
-                    className={`dlp-action-btn ${
-                      canPlay ? "dlp-action-play" : "dlp-action-install"
-                    }`}
+                    className={`dlp-action-btn ${actionClass}`}
                     onMouseDown={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -337,8 +386,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                     {shortcutLabel && (
                       <span className="dlp-action-glyph">{shortcutLabel}</span>
                     )}
-                    {canPlay ? <FaPlay size={10} /> : <FaDownload size={10} />}
-                    <span>{canPlay ? "Play" : "Install"}</span>
+                    {!isOwned ? (
+                      <FaStore size={10} />
+                    ) : canPlay ? (
+                      <FaPlay size={10} />
+                    ) : (
+                      <FaDownload size={10} />
+                    )}
+                    <span>{actionText}</span>
                   </button>
                 );
               })()}

@@ -8,6 +8,7 @@ export type CardPositionMode =
   | "bottom_center";
 export type CardHeightMode = "auto" | "manual";
 export type ActionShortcutMode = "x" | "y" | "start" | "r3" | "none";
+export type MuteShortcutMode = "y" | "l3" | "r3" | "none";
 
 export interface PluginSettings {
   enabled: boolean;
@@ -15,6 +16,8 @@ export interface PluginSettings {
   autoPlayTrailer: boolean;
   waitForTrailerReady: boolean;
   muteTrailer: boolean;
+  muteShortcut: MuteShortcutMode;
+  screenshotSlideshow: boolean;
   trailerVolume: number;
   showOnHome: boolean;
   showOnLibrary: boolean;
@@ -26,6 +29,9 @@ export interface PluginSettings {
   dimBackground: boolean;
   showActionButton: boolean;
   actionShortcut: ActionShortcutMode;
+  showAchievements: boolean;
+  showMetacritic: boolean;
+  showCompatibilityBadges: boolean;
   triggerOnPointerHover: boolean;
   maxResolution: TrailerResolution;
   hltbDisplay: HltbDisplayMode;
@@ -37,6 +43,8 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   autoPlayTrailer: true,
   waitForTrailerReady: true,
   muteTrailer: true,
+  muteShortcut: "y",
+  screenshotSlideshow: true,
   trailerVolume: 0.35,
   showOnHome: true,
   showOnLibrary: true,
@@ -48,6 +56,9 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   dimBackground: false,
   showActionButton: true,
   actionShortcut: "x",
+  showAchievements: true,
+  showMetacritic: true,
+  showCompatibilityBadges: true,
   triggerOnPointerHover: true,
   maxResolution: 480,
   hltbDisplay: "main",
@@ -84,6 +95,8 @@ export interface GamePreviewData {
   reviewScoreDesc: string | null;
   reviewPercent: number | null;
   totalReviews: number;
+  deckCategory?: number;
+  protondbTier?: string | null;
   trailer: TrailerInfo | null;
   screenshots: string[];
   cached: boolean;
@@ -115,6 +128,8 @@ export interface LocalAppOverview {
   lastPlayedTimestamp: number | null;
   reviewScoreDesc: string | null;
   reviewPercent: number | null;
+  sizeOnDiskBytes?: number;
+  deckCategory?: number;
   artworkCandidates: string[];
 }
 

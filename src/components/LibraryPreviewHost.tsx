@@ -70,6 +70,7 @@ export const PreviewOverlay: React.FC = () => {
         hltb={state.activeHltb}
         achievements={state.activeAchievements}
         minHoverElapsed={state.activeMinHoverElapsed}
+        trailerMutedOverride={state.activeTrailerMuted}
         settings={state.settings}
         onPrimaryAction={() => previewController.triggerPrimaryAction()}
         onRevealedChange={(rev) => {
@@ -115,6 +116,7 @@ export const LibraryPreviewHost: React.FC = () => {
         hltb={state.activeHltb}
         achievements={state.activeAchievements}
         minHoverElapsed={state.activeMinHoverElapsed}
+        trailerMutedOverride={state.activeTrailerMuted}
         settings={state.settings}
         onPrimaryAction={() => previewController.triggerPrimaryAction()}
         onRevealedChange={(rev) => {

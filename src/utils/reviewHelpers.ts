@@ -3,6 +3,7 @@ import type {
   ActionShortcutMode,
   HltbData,
   HltbDisplayMode,
+  MuteShortcutMode,
 } from "../types";
 
 const STEAM_REVIEW_SCORE_LABELS: Record<number, string> = {
@@ -198,4 +199,73 @@ export function formatAchievementSummary(
     return null;
   }
   return `${progress.achieved} / ${progress.total} (${progress.percent}%)`;
+}
+
+const MUTE_SHORTCUT_CODES: Record<MuteShortcutMode, number | null> = {
+  y: 4,     // GamepadButton.OPTIONS
+  l3: 15,   // GamepadButton.LSTICK_CLICK
+  r3: 16,   // GamepadButton.RSTICK_CLICK
+  none: null,
+};
+
+const MUTE_SHORTCUT_LABELS: Record<MuteShortcutMode, string | null> = {
+  y: "Y",
+  l3: "L3",
+  r3: "R3",
+  none: null,
+};
+
+export function getMuteShortcutButtonCode(
+  mode: MuteShortcutMode
+): number | null {
+  return MUTE_SHORTCUT_CODES[mode] ?? null;
+}
+
+export function getMuteShortcutLabel(
+  mode: MuteShortcutMode
+): string | null {
+  return MUTE_SHORTCUT_LABELS[mode] ?? null;
+}
+
+export function formatDiskSize(bytes: number | null | undefined): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return null;
+  }
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) {
+    return `${Math.max(1, Math.round(mb))} MB`;
+  }
+  const gb = mb / 1024;
+  if (gb < 1024) {
+    return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1)} GB`;
+  }
+  const tb = gb / 1024;
+  return `${tb.toFixed(1)} TB`;
+}
+
+export function getDeckBadgeInfo(
+  category: number | null | undefined
+): { label: string; tone: "verified" | "playable" | "unsupported" } | null {
+  if (category === 3) return { label: "Deck Verified", tone: "verified" };
+  if (category === 2) return { label: "Deck Playable", tone: "playable" };
+  if (category === 1) return { label: "Unsupported", tone: "unsupported" };
+  return null;
+}
+
+const PROTONDB_LABELS: Record<string, string> = {
+  platinum: "ProtonDB Platinum",
+  gold: "ProtonDB Gold",
+  silver: "ProtonDB Silver",
+  bronze: "ProtonDB Bronze",
+  borked: "ProtonDB Borked",
+  native: "Linux Native",
+};
+
+export function getProtonDbBadgeInfo(
+  tier: string | null | undefined
+): { label: string; tier: string } | null {
+  if (!tier) return null;
+  const normalized = String(tier).trim().toLowerCase();
+  const label = PROTONDB_LABELS[normalized];
+  return label ? { label, tier: normalized } : null;
 }

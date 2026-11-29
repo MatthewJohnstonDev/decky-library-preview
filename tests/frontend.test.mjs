@@ -15,10 +15,15 @@ import {
   computePreloadDelayMs,
   computeVideoPrebufferDelayMs,
   formatAchievementSummary,
+  formatDiskSize,
   formatHltbDisplay,
   formatHltbHours,
   getActionShortcutButtonCode,
   getActionShortcutLabel,
+  getDeckBadgeInfo,
+  getMuteShortcutButtonCode,
+  getMuteShortcutLabel,
+  getProtonDbBadgeInfo,
   mapSteamReviewScoreToDesc,
 } from "../src/utils/reviewHelpers.ts";
 
@@ -318,4 +323,28 @@ test("computeVideoPrebufferDelayMs stages trailer silently before hover delay ex
   assert.equal(computeVideoPrebufferDelayMs(700, true), 350);
   assert.equal(computeVideoPrebufferDelayMs(1500, true), 900);
   assert.equal(computeVideoPrebufferDelayMs(900, true), 450);
+});
+
+test("formatDiskSize, badge helpers, and mute shortcut mappings work accurately", () => {
+  assert.equal(formatDiskSize(0), null);
+  assert.equal(formatDiskSize(500 * 1024 * 1024), "500 MB");
+  assert.equal(formatDiskSize(45.3 * 1024 * 1024 * 1024), "45.3 GB");
+
+  assert.deepEqual(getDeckBadgeInfo(3), { label: "Deck Verified", tone: "verified" });
+  assert.deepEqual(getDeckBadgeInfo(2), { label: "Deck Playable", tone: "playable" });
+  assert.deepEqual(getDeckBadgeInfo(1), { label: "Unsupported", tone: "unsupported" });
+  assert.equal(getDeckBadgeInfo(0), null);
+
+  assert.deepEqual(getProtonDbBadgeInfo("platinum"), {
+    label: "ProtonDB Platinum",
+    tier: "platinum",
+  });
+  assert.equal(getProtonDbBadgeInfo("unknown"), null);
+
+  assert.equal(getMuteShortcutButtonCode("y"), 4);
+  assert.equal(getMuteShortcutButtonCode("l3"), 15);
+  assert.equal(getMuteShortcutButtonCode("none"), null);
+  assert.equal(getMuteShortcutLabel("y"), "Y");
+  assert.equal(getMuteShortcutLabel("l3"), "L3");
+  assert.equal(getMuteShortcutLabel("none"), null);
 });

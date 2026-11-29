@@ -25,13 +25,14 @@ RATE_LIMIT_COOLDOWN_SECONDS = 120        # 2 minutes
 HLTB_CONFIG_TTL_SECONDS = 3600           # 1 hour
 HLTB_TOKEN_TTL_SECONDS = 600             # 10 minutes
 REQUEST_TIMEOUT_SECONDS = 8
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 4
 HLTB_CACHE_SCHEMA_VERSION = 2
 
 HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
 CARD_POSITIONS = ("over_card", "center", "top_right", "bottom_right", "bottom_center")
 CARD_HEIGHT_MODES = ("auto", "manual")
 ACTION_SHORTCUTS = ("x", "y", "start", "r3", "none")
+MUTE_SHORTCUTS = ("y", "l3", "r3", "none")
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "enabled": True,
@@ -39,6 +40,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "autoPlayTrailer": True,
     "waitForTrailerReady": True,
     "muteTrailer": True,
+    "muteShortcut": "y",
+    "screenshotSlideshow": True,
     "trailerVolume": 0.35,
     "showOnHome": True,
     "showOnLibrary": True,
@@ -50,6 +53,9 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "dimBackground": False,
     "showActionButton": True,
     "actionShortcut": "x",
+    "showAchievements": True,
+    "showMetacritic": True,
+    "showCompatibilityBadges": True,
     "triggerOnPointerHover": True,
     "maxResolution": 480,
     "hltbDisplay": "main",
@@ -225,12 +231,25 @@ def extract_best_trailer(movies: Any) -> Optional[Dict[str, Optional[str]]]:
     return None
 
 
+PROTONDB_TIERS = ("platinum", "gold", "silver", "bronze", "borked", "native")
+
+
+def parse_protondb_tier(payload: Any) -> Optional[str]:
+    """Normalize a ProtonDB summary API response into a known tier slug."""
+    if not isinstance(payload, dict):
+        return None
+    tier = str(payload.get("tier") or "").strip().lower()
+    return tier if tier in PROTONDB_TIERS else None
+
+
 def parse_steam_responses(
     app_id: int,
     details_payload: Optional[Dict[str, Any]],
     reviews_payload: Optional[Dict[str, Any]],
+    protondb_payload: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Combine Steam store appdetails and appreviews payloads into a normalized preview dict."""
+    """Combine Steam store appdetails, reviews, and ProtonDB payloads into a normalized preview dict."""
+    protondb_tier = parse_protondb_tier(protondb_payload)
     app_entry = (
         details_payload.get(str(app_id))
         if isinstance(details_payload, dict)
@@ -251,6 +270,8 @@ def parse_steam_responses(
             "reviewScoreDesc": None,
             "reviewPercent": None,
             "totalReviews": 0,
+            "deckCategory": 0,
+            "protondbTier": protondb_tier,
             "trailer": None,
             "screenshots": [],
             "cached": False,
@@ -284,6 +305,7 @@ def parse_steam_responses(
     review_score_desc: Optional[str] = None
     review_percent: Optional[int] = None
     total_reviews = 0
+    deck_category = 0
 
     if isinstance(reviews_payload, dict) and isinstance(reviews_payload.get("response"), dict):
         store_items = reviews_payload["response"].get("store_items") or []
@@ -295,6 +317,13 @@ def parse_steam_responses(
             ),
             store_items[0] if store_items and isinstance(store_items[0], dict) else None,
         )
+        if isinstance(matched_item, dict):
+            platforms_obj = matched_item.get("platforms")
+            if isinstance(platforms_obj, dict):
+                try:
+                    deck_category = int(platforms_obj.get("steam_deck_compat_category") or 0)
+                except (TypeError, ValueError):
+                    deck_category = 0
         if isinstance(matched_item, dict) and isinstance(matched_item.get("reviews"), dict):
             reviews_obj = matched_item["reviews"]
             summary: Dict[str, Any] = {}
@@ -345,6 +374,8 @@ def parse_steam_responses(
         "reviewScoreDesc": review_score_desc,
         "reviewPercent": review_percent,
         "totalReviews": total_reviews,
+        "deckCategory": deck_category,
+        "protondbTier": protondb_tier,
         "trailer": extract_best_trailer(data.get("movies")),
         "screenshots": screenshots,
         "cached": False,
@@ -514,6 +545,17 @@ class Plugin:
         if "actionShortcut" in new_settings:
             sc = str(new_settings["actionShortcut"])
             merged["actionShortcut"] = sc if sc in ACTION_SHORTCUTS else "x"
+        if "muteShortcut" in new_settings:
+            ms = str(new_settings["muteShortcut"])
+            merged["muteShortcut"] = ms if ms in MUTE_SHORTCUTS else "y"
+        if "screenshotSlideshow" in new_settings:
+            merged["screenshotSlideshow"] = bool(new_settings["screenshotSlideshow"])
+        if "showAchievements" in new_settings:
+            merged["showAchievements"] = bool(new_settings["showAchievements"])
+        if "showMetacritic" in new_settings:
+            merged["showMetacritic"] = bool(new_settings["showMetacritic"])
+        if "showCompatibilityBadges" in new_settings:
+            merged["showCompatibilityBadges"] = bool(new_settings["showCompatibilityBadges"])
         if "triggerOnPointerHover" in new_settings:
             merged["triggerOnPointerHover"] = bool(new_settings["triggerOnPointerHover"])
         if "maxResolution" in new_settings:
@@ -609,10 +651,14 @@ class Plugin:
         input_payload = {
             "ids": [{"appid": int(app_id)}],
             "context": {"language": "english", "country_code": "US"},
-            "data_request": {"include_reviews": True},
+            "data_request": {"include_reviews": True, "include_platforms": True},
         }
         encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
         url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
+        return self._fetch_json_sync(url)
+
+    def _fetch_protondb_sync(self, app_id: int) -> Optional[Dict[str, Any]]:
+        url = f"https://www.protondb.com/api/v1/reports/summaries/{int(app_id)}.json"
         return self._fetch_json_sync(url)
 
     async def _fetch_from_steam(self, app_id: int) -> Dict[str, Any]:
@@ -620,9 +666,10 @@ class Plugin:
 
         details_task = asyncio.to_thread(self._fetch_json_sync, details_url)
         reviews_task = asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
+        protondb_task = asyncio.to_thread(self._fetch_protondb_sync, app_id)
 
-        details_res, reviews_res = await asyncio.gather(
-            details_task, reviews_task, return_exceptions=True
+        details_res, reviews_res, protondb_res = await asyncio.gather(
+            details_task, reviews_task, protondb_task, return_exceptions=True
         )
 
         if isinstance(details_res, RateLimitError) or isinstance(reviews_res, RateLimitError):
@@ -637,7 +684,13 @@ class Plugin:
             reviews_payload = None
         else:
             reviews_payload = reviews_res
-        return parse_steam_responses(app_id, details_res, reviews_payload)
+
+        protondb_payload = (
+            None if isinstance(protondb_res, Exception) else protondb_res
+        )
+        return parse_steam_responses(
+            app_id, details_res, reviews_payload, protondb_payload
+        )
 
     async def _resolve_preview(
         self, app_id: int, stale_data: Optional[Dict[str, Any]]

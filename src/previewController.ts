@@ -39,6 +39,7 @@ import {
   computePreloadDelayMs,
   computeVideoPrebufferDelayMs,
   getActionShortcutButtonCode,
+  getMuteShortcutButtonCode,
 } from "./utils/reviewHelpers";
 import { getFocusNavController } from "@decky/ui";
 
@@ -54,6 +55,7 @@ export interface PreviewOverlayState {
   activeAchievements: AchievementProgress | null;
   activeMinHoverElapsed: boolean;
   activeRevealed: boolean;
+  activeTrailerMuted: boolean | null;
   viewport: ViewportSize;
   settings: PluginSettings;
 }
@@ -99,6 +101,7 @@ class PreviewController {
     activeAchievements: null,
     activeMinHoverElapsed: false,
     activeRevealed: false,
+    activeTrailerMuted: null,
     viewport: { width: 1280, height: 800 },
     settings: { ...DEFAULT_SETTINGS },
   };
@@ -222,12 +225,20 @@ class PreviewController {
       activeAchievements: null,
       activeMinHoverElapsed: false,
       activeRevealed: false,
+      activeTrailerMuted: null,
     });
     diagnosticsStore.update({
       spConnected: false,
       renderMode: "none",
       lastState: "stopped",
     });
+  }
+
+  toggleActiveTrailerMute(): void {
+    if (!this.state.activeTarget || !this.state.settings.autoPlayTrailer) return;
+    const currentMuted =
+      this.state.activeTrailerMuted ?? this.state.settings.muteTrailer;
+    this.setState({ activeTrailerMuted: !currentMuted });
   }
 
   setCardRevealed(appId: number, revealed: boolean): void {
@@ -314,6 +325,7 @@ class PreviewController {
       activeAchievements: null,
       activeMinHoverElapsed: false,
       activeRevealed: false,
+      activeTrailerMuted: null,
     });
     diagnosticsStore.update({ lastState: reason });
   }
@@ -921,6 +933,7 @@ class PreviewController {
           activeTarget: target,
           activeMinHoverElapsed: minHoverElapsed,
           activeRevealed: false,
+          activeTrailerMuted: null,
         });
         diagnosticsStore.update({
           lastState: minHoverElapsed ? "buffering-trailer" : "prebuffering-trailer",
@@ -1069,18 +1082,35 @@ class PreviewController {
       if (
         this.state.activeTarget === null ||
         !this.state.activeRevealed ||
-        !this.state.settings.showActionButton ||
         isSideMenuOpen()
       ) {
         return;
       }
-      const code = getActionShortcutButtonCode(this.state.settings.actionShortcut);
-      if (code === null) return;
       const detail = (evt as CustomEvent<{ button?: number }>).detail;
-      if (detail?.button === code) {
-        evt.preventDefault();
-        evt.stopPropagation();
-        this.triggerPrimaryAction();
+      const buttonCode = detail?.button;
+      if (typeof buttonCode !== "number") return;
+
+      if (this.state.settings.showActionButton) {
+        const actionCode = getActionShortcutButtonCode(
+          this.state.settings.actionShortcut
+        );
+        if (actionCode !== null && buttonCode === actionCode) {
+          evt.preventDefault();
+          evt.stopPropagation();
+          this.triggerPrimaryAction();
+          return;
+        }
+      }
+
+      if (this.state.settings.autoPlayTrailer) {
+        const muteCode = getMuteShortcutButtonCode(
+          this.state.settings.muteShortcut
+        );
+        if (muteCode !== null && buttonCode === muteCode) {
+          evt.preventDefault();
+          evt.stopPropagation();
+          this.toggleActiveTrailerMute();
+        }
       }
     };
 

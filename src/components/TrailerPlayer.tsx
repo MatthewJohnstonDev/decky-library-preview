@@ -1,13 +1,17 @@
 import React, { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
+import { FaImages, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TrailerInfo, TrailerResolution } from "../types";
 
 interface TrailerPlayerProps {
   trailer: TrailerInfo | null;
   posterCandidates: string[];
+  screenshots?: string[];
+  screenshotSlideshow?: boolean;
   fallbackTitle?: string;
   autoPlay: boolean;
   muted: boolean;
+  muteShortcutLabel?: string | null;
   volume: number;
   maxResolution: TrailerResolution;
   onReadyStateChange?: (state: "loading" | "ready" | "fallback") => void;
@@ -16,9 +20,12 @@ interface TrailerPlayerProps {
 export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   trailer,
   posterCandidates,
+  screenshots,
+  screenshotSlideshow = false,
   fallbackTitle,
   autoPlay,
   muted,
+  muteShortcutLabel,
   volume,
   maxResolution,
   onReadyStateChange,
@@ -27,11 +34,20 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   const hlsRef = useRef<Hls | null>(null);
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [posterIndex, setPosterIndex] = useState(0);
+  const [slideIndex, setSlideIndex] = useState(0);
 
   const candidatesKey = posterCandidates.join("|");
+  const slidesList =
+    screenshots && screenshots.length > 1 ? screenshots : [];
+  const slidesKey = slidesList.join("|");
+
   useEffect(() => {
     setPosterIndex(0);
   }, [candidatesKey]);
+
+  useEffect(() => {
+    setSlideIndex(0);
+  }, [slidesKey]);
 
   const effectivePoster =
     posterIndex < posterCandidates.length ? posterCandidates[posterIndex] : null;
@@ -39,6 +55,19 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   const hasPlayableTrailer = Boolean(
     autoPlay && trailer && (trailer.hlsUrl || fallbackDirectUrl)
   );
+  const showSlideshow =
+    screenshotSlideshow && slidesList.length > 1 && (!hasPlayableTrailer || !isVideoReady);
+  const activePosterUrl = showSlideshow
+    ? slidesList[slideIndex % slidesList.length]
+    : effectivePoster;
+
+  useEffect(() => {
+    if (!showSlideshow) return;
+    const id = window.setInterval(() => {
+      setSlideIndex((prev) => (prev + 1) % slidesList.length);
+    }, 3200);
+    return () => window.clearInterval(id);
+  }, [showSlideshow, slidesList.length, slidesKey]);
 
   // Sync mute and volume without tearing down the stream
   useEffect(() => {
@@ -208,14 +237,16 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
   return (
     <div className="dlp-media">
-      {effectivePoster ? (
+      {activePosterUrl ? (
         <img
           className="dlp-poster"
-          src={effectivePoster}
+          src={activePosterUrl}
           alt=""
           draggable={false}
           onError={() => {
-            setPosterIndex((prev) => prev + 1);
+            if (!showSlideshow) {
+              setPosterIndex((prev) => prev + 1);
+            }
           }}
         />
       ) : (
@@ -235,12 +266,23 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
         />
       )}
       <div className="dlp-media-scrim" />
-      {hasPlayableTrailer && isVideoReady && (
+      {hasPlayableTrailer && isVideoReady ? (
         <div className="dlp-trailer-badge">
           <span className="dlp-live-dot" />
-          <span>Trailer</span>
+          {muted ? <FaVolumeMute size={10} /> : <FaVolumeUp size={10} />}
+          <span>{muted ? "Muted" : "Audio"}</span>
+          {muteShortcutLabel && (
+            <span className="dlp-badge-key">{muteShortcutLabel}</span>
+          )}
         </div>
-      )}
+      ) : showSlideshow ? (
+        <div className="dlp-trailer-badge">
+          <FaImages size={10} />
+          <span>
+            {(slideIndex % slidesList.length) + 1}/{slidesList.length}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 };

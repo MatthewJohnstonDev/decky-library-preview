@@ -416,6 +416,97 @@ export const PREVIEW_STYLES = `
   background: linear-gradient(135deg, #2d8ceb 0%, #1b65b8 100%);
 }
 
+.dlp-action-store {
+  background: linear-gradient(135deg, #2a475e 0%, #1b344a 100%);
+  border: 1px solid rgba(102, 192, 244, 0.35);
+}
+
+.dlp-badge-key {
+  padding: 0 4px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+  font-size: 9px;
+  font-weight: 800;
+}
+
+.dlp-deck-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+}
+
+.dlp-deck-verified {
+  background: rgba(89, 191, 64, 0.18);
+  border: 1px solid rgba(89, 191, 64, 0.45);
+  color: #7ee364;
+}
+
+.dlp-deck-playable {
+  background: rgba(240, 180, 41, 0.18);
+  border: 1px solid rgba(240, 180, 41, 0.45);
+  color: #f6ca5c;
+}
+
+.dlp-deck-unsupported {
+  background: rgba(201, 91, 76, 0.18);
+  border: 1px solid rgba(201, 91, 76, 0.45);
+  color: #f08a7c;
+}
+
+.dlp-proton-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 6px;
+  border-radius: 4px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1.25;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #d8e2ec;
+}
+
+.dlp-proton-platinum {
+  background: rgba(180, 199, 220, 0.18);
+  border-color: rgba(180, 199, 220, 0.5);
+  color: #dceeff;
+}
+
+.dlp-proton-gold {
+  background: rgba(207, 181, 59, 0.18);
+  border-color: rgba(207, 181, 59, 0.5);
+  color: #f4d66c;
+}
+
+.dlp-proton-silver {
+  background: rgba(166, 166, 166, 0.18);
+  border-color: rgba(166, 166, 166, 0.45);
+  color: #d0d7de;
+}
+
+.dlp-proton-bronze {
+  background: rgba(205, 127, 50, 0.18);
+  border-color: rgba(205, 127, 50, 0.48);
+  color: #e5a368;
+}
+
+.dlp-proton-borked {
+  background: rgba(201, 91, 76, 0.18);
+  border-color: rgba(201, 91, 76, 0.48);
+  color: #f08a7c;
+}
+
+.dlp-proton-native {
+  background: rgba(89, 191, 64, 0.18);
+  border-color: rgba(89, 191, 64, 0.45);
+  color: #7ee364;
+}
+
 .dlp-action-glyph {
   display: inline-flex;
   align-items: center;

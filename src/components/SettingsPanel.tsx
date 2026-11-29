@@ -22,6 +22,7 @@ import type {
   CardHeightMode,
   CardPositionMode,
   HltbDisplayMode,
+  MuteShortcutMode,
   PluginSettings,
   TrailerResolution,
 } from "../types";
@@ -32,6 +33,13 @@ const ACTION_SHORTCUT_OPTIONS: DropdownOption[] = [
   { data: "start", label: "Menu (≡) Button" },
   { data: "r3", label: "Right Stick Click (R3)" },
   { data: "none", label: "Click / Touch Only" },
+];
+
+const MUTE_SHORTCUT_OPTIONS: DropdownOption[] = [
+  { data: "y", label: "Y Button" },
+  { data: "l3", label: "Left Stick Click (L3)" },
+  { data: "r3", label: "Right Stick Click (R3)" },
+  { data: "none", label: "Disabled" },
 ];
 
 const HEIGHT_MODE_OPTIONS: DropdownOption[] = [
@@ -318,6 +326,34 @@ export const SettingsPanel: React.FC = () => {
             />
           </PanelSectionRow>
         )}
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Deck & ProtonDB Badges"
+            description="Display Steam Deck Verified/Playable and ProtonDB compatibility tiers."
+            checked={settings.showCompatibilityBadges}
+            onChange={(showCompatibilityBadges) =>
+              update({ showCompatibilityBadges })
+            }
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Metacritic Score"
+            checked={settings.showMetacritic}
+            onChange={(showMetacritic) => update({ showMetacritic })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Achievements"
+            description="Display X / Y achievements and completion percentage bar for owned games."
+            checked={settings.showAchievements}
+            onChange={(showAchievements) => update({ showAchievements })}
+          />
+        </PanelSectionRow>
       </PanelSection>
 
       <PanelSection title="Trailers">
@@ -343,10 +379,34 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Mute Trailer Audio"
-            description="Keep previews silent when browsing your library."
+            description="Keep previews silent by default when browsing your library."
             checked={settings.muteTrailer}
             disabled={!settings.autoPlayTrailer}
             onChange={(muteTrailer) => update({ muteTrailer })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <DropdownItem
+            label="Trailer Mute Toggle Button"
+            description="Controller button to toggle trailer audio while preview is visible."
+            layout="below"
+            childrenContainerWidth="max"
+            disabled={!settings.autoPlayTrailer}
+            rgOptions={MUTE_SHORTCUT_OPTIONS}
+            selectedOption={settings.muteShortcut}
+            onChange={(opt) =>
+              update({ muteShortcut: opt.data as MuteShortcutMode })
+            }
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Screenshot Slideshow Fallback"
+            description="Cycle Steam screenshots when a game has no playable trailer."
+            checked={settings.screenshotSlideshow}
+            onChange={(screenshotSlideshow) => update({ screenshotSlideshow })}
           />
         </PanelSectionRow>
 

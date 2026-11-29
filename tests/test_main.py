@@ -129,6 +129,7 @@ class TestParsingHelpers(unittest.TestCase):
                 "store_items": [
                     {
                         "appid": 413150,
+                        "platforms": {"steam_deck_compat_category": 3},
                         "reviews": {
                             "summary_filtered": {
                                 "review_count": 908405,
@@ -140,10 +141,16 @@ class TestParsingHelpers(unittest.TestCase):
                 ]
             }
         }
-        parsed = main.parse_steam_responses(413150, details, store_browse_reviews)
+        parsed = main.parse_steam_responses(
+            413150, details, store_browse_reviews, {"tier": "Platinum"}
+        )
         self.assertEqual(parsed["reviewScoreDesc"], "Overwhelmingly Positive")
         self.assertEqual(parsed["reviewPercent"], 98)
         self.assertEqual(parsed["totalReviews"], 908405)
+        self.assertEqual(parsed["deckCategory"], 3)
+        self.assertEqual(parsed["protondbTier"], "platinum")
+        self.assertEqual(main.parse_protondb_tier({"tier": "GOLD"}), "gold")
+        self.assertIsNone(main.parse_protondb_tier({"tier": "invalid"}))
 
 
 class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
@@ -177,12 +184,22 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
                 "dimBackground": True,
                 "showActionButton": False,
                 "actionShortcut": "y",
+                "muteShortcut": "l3",
+                "screenshotSlideshow": False,
+                "showAchievements": False,
+                "showMetacritic": False,
+                "showCompatibilityBadges": False,
                 "autoPlayTrailer": False,
                 "waitForTrailerReady": False,
                 "maxResolution": 720,
             }
         )
         self.assertFalse(saved["waitForTrailerReady"])
+        self.assertEqual(saved["muteShortcut"], "l3")
+        self.assertFalse(saved["screenshotSlideshow"])
+        self.assertFalse(saved["showAchievements"])
+        self.assertFalse(saved["showMetacritic"])
+        self.assertFalse(saved["showCompatibilityBadges"])
         self.assertEqual(saved["hoverDelayMs"], 5000)
         self.assertEqual(saved["cardWidth"], 280)
         self.assertEqual(saved["cardHeightMode"], "manual")
@@ -260,19 +277,23 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             call_count += 1
             if "appdetails" in url:
                 return sample_details
+            if "protondb" in url:
+                return {"tier": "platinum"}
             return sample_reviews
 
         with patch.object(self.plugin, "_fetch_json_sync", side_effect=fake_fetch):
             first = await self.plugin.get_game_preview(413150)
             self.assertEqual(first["status"], "ok")
             self.assertFalse(first["cached"])
-            self.assertEqual(call_count, 2)
+            self.assertEqual(first["protondbTier"], "platinum")
+            self.assertEqual(call_count, 3)
 
             # Second call should come directly from SQLite cache
             second = await self.plugin.get_game_preview(413150)
             self.assertEqual(second["title"], "Stardew Valley")
+            self.assertEqual(second["protondbTier"], "platinum")
             self.assertTrue(second["cached"])
-            self.assertEqual(call_count, 2)
+            self.assertEqual(call_count, 3)
 
         stats = await self.plugin.get_cache_stats()
         self.assertEqual(stats["entries"], 1)

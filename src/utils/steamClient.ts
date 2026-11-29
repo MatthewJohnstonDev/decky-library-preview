@@ -237,6 +237,12 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
     addArt(anyStore.GetCachedVerticalCapsuleURL?.(overview));
 
     const gameId = String(overview.GetGameID?.() || overview.gameid || appId);
+    const sizeRaw = Number(
+      overview.size_on_disk ?? perClient?.bytes_total ?? 0
+    );
+    const sizeOnDiskBytes = Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 0;
+    const deckCatRaw = Number(overview.steam_deck_compat_category || 0);
+    const deckCategory = Number.isFinite(deckCatRaw) && deckCatRaw > 0 ? deckCatRaw : 0;
 
     return {
       appId,
@@ -248,6 +254,8 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
       lastPlayedTimestamp: lastPlayedRaw > 0 ? lastPlayedRaw : null,
       reviewScoreDesc,
       reviewPercent,
+      sizeOnDiskBytes,
+      deckCategory,
       artworkCandidates: Array.from(artworkSet),
     };
   } catch {
@@ -363,7 +371,22 @@ export function hasBlockingModalOrMenu(doc: Document): boolean {
 export function launchOrInstallApp(
   appId: number,
   overview: LocalAppOverview | null
-): "play" | "install" {
+): "play" | "install" | "store" {
+  if (overview === null && !isNonSteamAppId(appId)) {
+    const storeUrl = `https://store.steampowered.com/app/${appId}/`;
+    try {
+      Navigation.NavigateToSteamWeb(storeUrl);
+      return "store";
+    } catch {
+      try {
+        Navigation.NavigateToExternalWeb(storeUrl);
+      } catch {
+        // Ignore
+      }
+      return "store";
+    }
+  }
+
   const canPlay = Boolean(
     overview?.isInstalled || overview?.isNonSteam || isNonSteamAppId(appId)
   );
