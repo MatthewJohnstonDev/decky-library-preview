@@ -12,6 +12,8 @@ interface TrailerPlayerProps {
   autoPlay: boolean;
   muted: boolean;
   muteShortcutLabel?: string | null;
+  deckBadge?: { label: string; tone: "verified" | "playable" | "unsupported" } | null;
+  protonBadge?: { label: string; tier: string } | null;
   volume: number;
   maxResolution: TrailerResolution;
   onReadyStateChange?: (state: "loading" | "ready" | "fallback") => void;
@@ -26,6 +28,8 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   autoPlay,
   muted,
   muteShortcutLabel,
+  deckBadge,
+  protonBadge,
   volume,
   maxResolution,
   onReadyStateChange,
@@ -266,6 +270,80 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
         />
       )}
       <div className="dlp-media-scrim" />
+      {(deckBadge || protonBadge) && (
+        <div className="dlp-compat-overlay">
+          {deckBadge && (
+            <span
+              className={`dlp-deck-badge dlp-deck-badge-${deckBadge.tone}`}
+              title={deckBadge.label}
+              aria-label={deckBadge.label}
+            >
+              {deckBadge.tone === "verified" ? (
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                  <path
+                    d="M6.5 12.4 L10.2 16 L17.6 8.4"
+                    fill="none"
+                    stroke="#ffffff"
+                    strokeWidth="2.8"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
+              ) : deckBadge.tone === "playable" ? (
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="7.2" r="1.7" fill="#12161c" />
+                  <rect x="10.5" y="10.6" width="3" height="7.4" rx="1.3" fill="#12161c" />
+                </svg>
+              ) : (
+                <svg width="14" height="14" viewBox="0 0 24 24" aria-hidden="true">
+                  <circle cx="12" cy="12" r="6.5" fill="none" stroke="#d8dfe6" strokeWidth="2.2" />
+                  <line
+                    x1="7.4"
+                    y1="16.6"
+                    x2="16.6"
+                    y2="7.4"
+                    stroke="#d8dfe6"
+                    strokeWidth="2.2"
+                    strokeLinecap="round"
+                  />
+                </svg>
+              )}
+            </span>
+          )}
+          {protonBadge && (
+            <span
+              className={`dlp-proton-badge dlp-proton-${protonBadge.tier}`}
+              title={protonBadge.label}
+              aria-label={protonBadge.label}
+            >
+              <svg width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="12" cy="12" r="2.2" fill="currentColor" />
+                <ellipse
+                  cx="12"
+                  cy="12"
+                  rx="9.2"
+                  ry="4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  transform="rotate(30 12 12)"
+                />
+                <ellipse
+                  cx="12"
+                  cy="12"
+                  rx="9.2"
+                  ry="4"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.9"
+                  transform="rotate(-30 12 12)"
+                />
+              </svg>
+              <span>{protonBadge.tier.toUpperCase()}</span>
+            </span>
+          )}
+        </div>
+      )}
       {hasPlayableTrailer && isVideoReady ? (
         <div className="dlp-trailer-badge">
           <span className="dlp-live-dot" />

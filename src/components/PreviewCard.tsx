@@ -217,6 +217,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           autoPlay={settings.autoPlayTrailer && !isNonSteam}
           muted={effectiveMuted || !isRevealed}
           muteShortcutLabel={muteShortcutLabel}
+          deckBadge={deckBadge}
+          protonBadge={protonBadge}
           volume={settings.trailerVolume}
           maxResolution={settings.maxResolution}
           onReadyStateChange={setTrailerState}
@@ -266,18 +268,6 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                   {preview.metacriticScore}
                 </span>
               )}
-
-            {deckBadge && (
-              <span className={`dlp-deck-pill dlp-deck-${deckBadge.tone}`}>
-                {deckBadge.label}
-              </span>
-            )}
-
-            {protonBadge && (
-              <span className={`dlp-proton-pill dlp-proton-${protonBadge.tier}`}>
-                {protonBadge.label}
-              </span>
-            )}
 
             {preview?.genres?.slice(0, 3).map((genre) => (
               <span key={genre} className="dlp-genre-tag">

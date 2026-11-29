@@ -430,81 +430,86 @@ export const PREVIEW_STYLES = `
   font-weight: 800;
 }
 
-.dlp-deck-pill {
+.dlp-compat-overlay {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.dlp-deck-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
   display: inline-flex;
   align-items: center;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.25;
+  justify-content: center;
+  flex-shrink: 0;
+  border: 1.5px solid rgba(11, 14, 20, 0.85);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
 }
 
-.dlp-deck-verified {
-  background: rgba(89, 191, 64, 0.18);
-  border: 1px solid rgba(89, 191, 64, 0.45);
-  color: #7ee364;
+.dlp-deck-badge-verified {
+  background: #59bf40;
 }
 
-.dlp-deck-playable {
-  background: rgba(240, 180, 41, 0.18);
-  border: 1px solid rgba(240, 180, 41, 0.45);
-  color: #f6ca5c;
+.dlp-deck-badge-playable {
+  background: #f0b429;
 }
 
-.dlp-deck-unsupported {
-  background: rgba(201, 91, 76, 0.18);
-  border: 1px solid rgba(201, 91, 76, 0.45);
-  color: #f08a7c;
+.dlp-deck-badge-unsupported {
+  background: #4b535e;
 }
 
-.dlp-proton-pill {
+.dlp-proton-badge {
+  height: 24px;
+  padding: 0 9px 0 7px;
+  border-radius: 999px;
   display: inline-flex;
   align-items: center;
-  padding: 2px 6px;
-  border-radius: 4px;
-  font-size: 10.5px;
-  font-weight: 700;
-  line-height: 1.25;
-  background: rgba(255, 255, 255, 0.08);
-  border: 1px solid rgba(255, 255, 255, 0.2);
-  color: #d8e2ec;
+  gap: 5px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  text-transform: uppercase;
+  border: 1px solid rgba(11, 14, 20, 0.72);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+  box-sizing: border-box;
 }
 
 .dlp-proton-platinum {
-  background: rgba(180, 199, 220, 0.18);
-  border-color: rgba(180, 199, 220, 0.5);
-  color: #dceeff;
+  background: linear-gradient(135deg, #dceeff 0%, #a5bed8 100%);
+  color: #0e141b;
 }
 
 .dlp-proton-gold {
-  background: rgba(207, 181, 59, 0.18);
-  border-color: rgba(207, 181, 59, 0.5);
-  color: #f4d66c;
+  background: linear-gradient(135deg, #f3d76b 0%, #cfa832 100%);
+  color: #0e141b;
 }
 
 .dlp-proton-silver {
-  background: rgba(166, 166, 166, 0.18);
-  border-color: rgba(166, 166, 166, 0.45);
-  color: #d0d7de;
+  background: linear-gradient(135deg, #cfd6dd 0%, #99a3ad 100%);
+  color: #0e141b;
 }
 
 .dlp-proton-bronze {
-  background: rgba(205, 127, 50, 0.18);
-  border-color: rgba(205, 127, 50, 0.48);
-  color: #e5a368;
+  background: linear-gradient(135deg, #d68d46 0%, #b36624 100%);
+  color: #ffffff;
 }
 
 .dlp-proton-borked {
-  background: rgba(201, 91, 76, 0.18);
-  border-color: rgba(201, 91, 76, 0.48);
-  color: #f08a7c;
+  background: linear-gradient(135deg, #d94c4c 0%, #a82828 100%);
+  color: #ffffff;
 }
 
 .dlp-proton-native {
-  background: rgba(89, 191, 64, 0.18);
-  border-color: rgba(89, 191, 64, 0.45);
-  color: #7ee364;
+  background: linear-gradient(135deg, #59bf40 0%, #3d9a2b 100%);
+  color: #ffffff;
 }
 
 .dlp-action-glyph {
