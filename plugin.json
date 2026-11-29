@@ -1,0 +1,11 @@
+{
+  "name": "Library Preview",
+  "author": "matth",
+  "flags": [],
+  "api_version": 1,
+  "publish": {
+    "tags": ["library", "preview", "trailers", "reviews", "ui"],
+    "description": "Hover or focus on a game card in your Steam Library to expand a rich preview with title, review score, description, and auto-playing trailer.",
+    "image": ""
+  }
+}

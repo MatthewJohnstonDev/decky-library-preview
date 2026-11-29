@@ -1,0 +1,1077 @@
+from __future__ import annotations
+
+import asyncio
+import difflib
+import html
+import json
+import os
+import re
+import sqlite3
+import ssl
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+
+import decky
+
+VALID_CACHE_TTL_SECONDS = 7 * 24 * 3600  # 7 days
+HLTB_CACHE_TTL_SECONDS = 14 * 24 * 3600  # 14 days
+ERROR_CACHE_TTL_SECONDS = 6 * 3600       # 6 hours
+RATE_LIMIT_COOLDOWN_SECONDS = 120        # 2 minutes
+HLTB_CONFIG_TTL_SECONDS = 3600           # 1 hour
+HLTB_TOKEN_TTL_SECONDS = 600             # 10 minutes
+REQUEST_TIMEOUT_SECONDS = 8
+CACHE_SCHEMA_VERSION = 3
+HLTB_CACHE_SCHEMA_VERSION = 2
+
+HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
+CARD_POSITIONS = ("over_card", "center", "top_right", "bottom_right", "bottom_center")
+CARD_HEIGHT_MODES = ("auto", "manual")
+ACTION_SHORTCUTS = ("x", "y", "start", "r3", "none")
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "enabled": True,
+    "hoverDelayMs": 1500,
+    "autoPlayTrailer": True,
+    "waitForTrailerReady": True,
+    "muteTrailer": True,
+    "trailerVolume": 0.35,
+    "showOnHome": True,
+    "showOnLibrary": True,
+    "cardWidth": 380,
+    "cardHeightMode": "auto",
+    "cardHeight": 440,
+    "cardPosition": "over_card",
+    "descriptionLines": 3,
+    "dimBackground": False,
+    "showActionButton": True,
+    "actionShortcut": "x",
+    "triggerOnPointerHover": True,
+    "maxResolution": 480,
+    "hltbDisplay": "main",
+}
+
+BLOCK_TAG_RE = re.compile(r"<(?:br\s*/?|/?(?:p|div|li|ul|ol|h[1-6]|tr)[^>]*)>", re.IGNORECASE)
+TAG_RE = re.compile(r"<[^>]+>")
+WHITESPACE_RE = re.compile(r"\s+")
+YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
+TRADEMARK_RE = re.compile(r"[®™©]")
+NON_ALNUM_RE = re.compile(r"[^\w\s]", re.UNICODE)
+NEXT_SCRIPT_RE = re.compile(r'src=["\']([^"\']*\/_next\/static\/chunks\/[^"\']+\.js)["\']')
+HLTB_API_RE = re.compile(
+    r"""fetch\s*\(\s*["'](/api/[a-zA-Z0-9_/-]+)["']\s*,\s*\{\s*method\s*:\s*["']POST["']"""
+)
+HLTB_INIT_RE = re.compile(
+    r"""[`"'](/api/[a-zA-Z0-9_/-]+/init)(?:\?[^`"']*)?[`"']"""
+)
+
+HLTB_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+
+def normalize_game_title(name: Optional[str]) -> str:
+    """Normalize a game title for HowLongToBeat search and fuzzy matching."""
+    if not name:
+        return ""
+    cleaned = TRADEMARK_RE.sub("", name)
+    cleaned = NON_ALNUM_RE.sub(" ", cleaned)
+    return WHITESPACE_RE.sub(" ", cleaned).strip().lower()
+
+
+def select_best_hltb_match(
+    results: Any, app_id: int, target_title: str
+) -> Optional[Dict[str, Any]]:
+    """Choose the best HLTB result by Steam AppID match first, then title similarity."""
+    if not isinstance(results, list) or not results:
+        return None
+
+    if app_id > 0 and app_id < 2147483648:
+        for item in results:
+            if isinstance(item, dict) and item.get("profile_steam") == app_id:
+                return item
+
+    norm_target = normalize_game_title(target_title)
+    if not norm_target:
+        first = results[0]
+        return first if isinstance(first, dict) else None
+
+    best_item: Optional[Dict[str, Any]] = None
+    best_score = 0.0
+    for item in results:
+        if not isinstance(item, dict):
+            continue
+        candidate_name = normalize_game_title(str(item.get("game_name") or ""))
+        if not candidate_name:
+            continue
+        if candidate_name == norm_target:
+            return item
+        ratio = difflib.SequenceMatcher(None, norm_target, candidate_name).ratio()
+        if ratio > best_score:
+            best_score = ratio
+            best_item = item
+
+    if best_item is not None and best_score >= 0.62:
+        return best_item
+    return None
+
+
+def _seconds_to_hours(seconds: Any) -> Optional[float]:
+    try:
+        secs = float(seconds or 0)
+    except (TypeError, ValueError):
+        return None
+    if secs <= 0:
+        return None
+    return round(secs / 3600.0, 2)
+
+
+def parse_hltb_entry(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Convert an HLTB search result dict into normalized hour figures."""
+    if not isinstance(entry, dict):
+        return {
+            "status": "not_found",
+            "gameName": None,
+            "mainHours": None,
+            "mainExtraHours": None,
+            "completionistHours": None,
+            "allStylesHours": None,
+            "cached": False,
+        }
+
+    main_h = _seconds_to_hours(entry.get("comp_main"))
+    extra_h = _seconds_to_hours(entry.get("comp_plus"))
+    comp_h = _seconds_to_hours(entry.get("comp_100"))
+    all_h = _seconds_to_hours(entry.get("comp_all"))
+
+    if not any((main_h, extra_h, comp_h, all_h)):
+        return {
+            "status": "not_found",
+            "gameName": str(entry.get("game_name") or "") or None,
+            "mainHours": None,
+            "mainExtraHours": None,
+            "completionistHours": None,
+            "allStylesHours": None,
+            "cached": False,
+        }
+
+    return {
+        "status": "ok",
+        "gameName": str(entry.get("game_name") or "") or None,
+        "mainHours": main_h,
+        "mainExtraHours": extra_h,
+        "completionistHours": comp_h,
+        "allStylesHours": all_h,
+        "cached": False,
+    }
+
+
+def clean_html_text(raw: Optional[str]) -> str:
+    """Decode HTML entities, strip tags, and normalize whitespace."""
+    if not raw:
+        return ""
+    unescaped = html.unescape(raw)
+    with_breaks = BLOCK_TAG_RE.sub(" ", unescaped)
+    stripped = TAG_RE.sub("", with_breaks)
+    return WHITESPACE_RE.sub(" ", stripped).strip()
+
+
+def extract_release_year(release_date_obj: Any) -> Optional[str]:
+    """Extract a 4-digit release year from Steam's release_date object."""
+    if not isinstance(release_date_obj, dict):
+        return None
+    if release_date_obj.get("coming_soon"):
+        return "Coming Soon"
+    date_str = str(release_date_obj.get("date") or "").strip()
+    if not date_str:
+        return None
+    match = YEAR_RE.search(date_str)
+    return match.group(0) if match else date_str
+
+
+def extract_best_trailer(movies: Any) -> Optional[Dict[str, Optional[str]]]:
+    """Select the primary trailer (preferring highlight=True) and normalize URLs."""
+    if not isinstance(movies, list) or not movies:
+        return None
+
+    sorted_movies = sorted(
+        (m for m in movies if isinstance(m, dict)),
+        key=lambda m: 0 if m.get("highlight") else 1,
+    )
+
+    for movie in sorted_movies:
+        mp4 = movie.get("mp4") if isinstance(movie.get("mp4"), dict) else {}
+        webm = movie.get("webm") if isinstance(movie.get("webm"), dict) else {}
+
+        hls_url = movie.get("hls_h264") or None
+        dash_url = movie.get("dash_h264") or None
+        mp4_url = mp4.get("480") or mp4.get("max") or None
+        webm_url = webm.get("480") or webm.get("max") or None
+
+        if any((hls_url, mp4_url, webm_url)):
+            return {
+                "name": str(movie.get("name") or ""),
+                "thumbnail": movie.get("thumbnail") or None,
+                "hlsUrl": hls_url,
+                "dashUrl": dash_url,
+                "mp4Url": mp4_url,
+                "webmUrl": webm_url,
+            }
+    return None
+
+
+def parse_steam_responses(
+    app_id: int,
+    details_payload: Optional[Dict[str, Any]],
+    reviews_payload: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Combine Steam store appdetails and appreviews payloads into a normalized preview dict."""
+    app_entry = (
+        details_payload.get(str(app_id))
+        if isinstance(details_payload, dict)
+        else None
+    )
+
+    if not isinstance(app_entry, dict) or not app_entry.get("success"):
+        return {
+            "appId": app_id,
+            "status": "not_found",
+            "title": None,
+            "shortDescription": "",
+            "headerImage": None,
+            "genres": [],
+            "releaseYear": None,
+            "metacriticScore": None,
+            "developers": [],
+            "reviewScoreDesc": None,
+            "reviewPercent": None,
+            "totalReviews": 0,
+            "trailer": None,
+            "screenshots": [],
+            "cached": False,
+        }
+
+    data = app_entry.get("data") or {}
+    genres = [
+        str(g.get("description"))
+        for g in (data.get("genres") or [])
+        if isinstance(g, dict) and g.get("description")
+    ][:4]
+
+    metacritic_obj = data.get("metacritic")
+    metacritic_score = (
+        metacritic_obj.get("score")
+        if isinstance(metacritic_obj, dict) and isinstance(metacritic_obj.get("score"), int)
+        else None
+    )
+
+    developers = [
+        str(d) for d in (data.get("developers") or []) if d
+    ][:2]
+
+    screenshots: List[str] = []
+    for shot in (data.get("screenshots") or [])[:4]:
+        if isinstance(shot, dict):
+            url = shot.get("path_thumbnail") or shot.get("path_full")
+            if url:
+                screenshots.append(str(url))
+
+    review_score_desc: Optional[str] = None
+    review_percent: Optional[int] = None
+    total_reviews = 0
+
+    if isinstance(reviews_payload, dict) and isinstance(reviews_payload.get("response"), dict):
+        store_items = reviews_payload["response"].get("store_items") or []
+        matched_item = next(
+            (
+                it
+                for it in store_items
+                if isinstance(it, dict) and int(it.get("appid") or it.get("id") or 0) == app_id
+            ),
+            store_items[0] if store_items and isinstance(store_items[0], dict) else None,
+        )
+        if isinstance(matched_item, dict) and isinstance(matched_item.get("reviews"), dict):
+            reviews_obj = matched_item["reviews"]
+            summary: Dict[str, Any] = {}
+            for key in ("summary_filtered", "summary_language_specific", "summary_unfiltered"):
+                cand = reviews_obj.get(key)
+                if isinstance(cand, dict):
+                    cand_count = int(cand.get("review_count") or 0)
+                    if cand_count > 0 or not summary:
+                        summary = cand
+                    if cand_count > 0:
+                        break
+            total_reviews = max(0, int(summary.get("review_count") or 0))
+            if total_reviews > 0:
+                pct = summary.get("percent_positive")
+                if pct is not None:
+                    review_percent = int(pct)
+                desc = str(summary.get("review_score_label") or "").strip()
+                if desc and desc.lower() != "no user reviews":
+                    review_score_desc = desc
+    elif isinstance(reviews_payload, dict) and reviews_payload.get("success") == 1:
+        qs = reviews_payload.get("query_summary") or {}
+        if isinstance(qs, dict):
+            pos = int(qs.get("total_positive") or 0)
+            neg = int(qs.get("total_negative") or 0)
+            total_reviews = int(qs.get("total_reviews") or (pos + neg))
+            desc = str(qs.get("review_score_desc") or "").strip()
+            if desc and desc.lower() != "no user reviews":
+                review_score_desc = desc
+            if total_reviews > 0:
+                review_percent = round((pos / total_reviews) * 100)
+
+    if total_reviews <= 0:
+        recs = data.get("recommendations")
+        if isinstance(recs, dict) and isinstance(recs.get("total"), int):
+            total_reviews = max(0, int(recs["total"]))
+
+    return {
+        "appId": app_id,
+        "status": "ok",
+        "title": str(data.get("name") or ""),
+        "shortDescription": clean_html_text(data.get("short_description")),
+        "headerImage": data.get("header_image")
+        or f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg",
+        "genres": genres,
+        "releaseYear": extract_release_year(data.get("release_date")),
+        "metacriticScore": metacritic_score,
+        "developers": developers,
+        "reviewScoreDesc": review_score_desc,
+        "reviewPercent": review_percent,
+        "totalReviews": total_reviews,
+        "trailer": extract_best_trailer(data.get("movies")),
+        "screenshots": screenshots,
+        "cached": False,
+    }
+
+
+def _build_ssl_context() -> ssl.SSLContext:
+    """Create an SSL context, falling back to certifi if available."""
+    try:
+        import certifi  # type: ignore
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
+class RateLimitError(Exception):
+    """Raised when Steam Store API responds with HTTP 429."""
+
+
+class Plugin:
+    def __init__(self) -> None:
+        self.settings_file: Path = Path(".")
+        self.db_path: Path = Path(".")
+        self.settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+        self._db_conn: Optional[sqlite3.Connection] = None
+        self._db_lock = threading.Lock()
+        self._inflight: Dict[int, asyncio.Task[Dict[str, Any]]] = {}
+        self._hltb_inflight: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
+        self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
+        self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
+        self._rate_limit_until: float = 0.0
+        self._ssl_ctx: Optional[ssl.SSLContext] = None
+
+    async def _main(self) -> None:
+        settings_dir = Path(
+            getattr(decky, "DECKY_PLUGIN_SETTINGS_DIR", None)
+            or os.environ.get("DECKY_PLUGIN_SETTINGS_DIR", ".")
+        )
+        runtime_dir = Path(
+            getattr(decky, "DECKY_PLUGIN_RUNTIME_DIR", None)
+            or os.environ.get("DECKY_PLUGIN_RUNTIME_DIR", ".")
+        )
+
+        settings_dir.mkdir(parents=True, exist_ok=True)
+        runtime_dir.mkdir(parents=True, exist_ok=True)
+
+        self.settings_file = settings_dir / "settings.json"
+        self.db_path = runtime_dir / "preview_cache.db"
+        self._ssl_ctx = _build_ssl_context()
+
+        self.settings = self._load_settings_from_disk()
+        self._init_db()
+        decky.logger.info("Library Preview plugin backend initialized.")
+
+    async def _unload(self) -> None:
+        for task in list(self._inflight.values()):
+            if not task.done():
+                task.cancel()
+        self._inflight.clear()
+
+        for task in list(self._hltb_inflight.values()):
+            if not task.done():
+                task.cancel()
+        self._hltb_inflight.clear()
+
+        with self._db_lock:
+            if self._db_conn is not None:
+                try:
+                    self._db_conn.close()
+                except Exception as exc:
+                    decky.logger.warning(f"Error closing preview cache DB: {exc}")
+                finally:
+                    self._db_conn = None
+
+        decky.logger.info("Library Preview plugin backend unloaded.")
+
+    def _init_db(self) -> None:
+        with self._db_lock:
+            self._db_conn = sqlite3.connect(
+                str(self.db_path),
+                check_same_thread=False,
+                timeout=10.0,
+            )
+            self._db_conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS game_previews (
+                    app_id INTEGER PRIMARY KEY,
+                    data_json TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    is_error INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            self._db_conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS hltb_cache (
+                    cache_key TEXT PRIMARY KEY,
+                    data_json TEXT NOT NULL,
+                    fetched_at REAL NOT NULL,
+                    is_error INTEGER NOT NULL DEFAULT 0
+                )
+                """
+            )
+            self._db_conn.commit()
+
+    def _load_settings_from_disk(self) -> Dict[str, Any]:
+        merged = dict(DEFAULT_SETTINGS)
+        if self.settings_file.exists():
+            try:
+                with open(self.settings_file, "r", encoding="utf-8") as fh:
+                    raw = json.load(fh)
+                if isinstance(raw, dict):
+                    for key in DEFAULT_SETTINGS:
+                        if key in raw:
+                            merged[key] = raw[key]
+                    if "cardHeightMode" not in raw and "cardHeight" in raw:
+                        try:
+                            old_h = int(raw["cardHeight"])
+                        except (TypeError, ValueError):
+                            old_h = 0
+                        merged["cardHeightMode"] = "manual" if old_h > 0 else "auto"
+                        merged["cardHeight"] = max(240, min(720, old_h)) if old_h > 0 else 440
+                    elif int(merged.get("cardHeight") or 0) <= 0:
+                        merged["cardHeight"] = 440
+            except Exception as exc:
+                decky.logger.error(f"Failed to load settings: {exc}")
+        return merged
+
+    def _sanitize_settings(self, new_settings: Dict[str, Any]) -> Dict[str, Any]:
+        merged = dict(self.settings)
+        if not isinstance(new_settings, dict):
+            return merged
+
+        if "enabled" in new_settings:
+            merged["enabled"] = bool(new_settings["enabled"])
+        if "hoverDelayMs" in new_settings:
+            merged["hoverDelayMs"] = max(300, min(5000, int(new_settings["hoverDelayMs"])))
+        if "autoPlayTrailer" in new_settings:
+            merged["autoPlayTrailer"] = bool(new_settings["autoPlayTrailer"])
+        if "waitForTrailerReady" in new_settings:
+            merged["waitForTrailerReady"] = bool(new_settings["waitForTrailerReady"])
+        if "muteTrailer" in new_settings:
+            merged["muteTrailer"] = bool(new_settings["muteTrailer"])
+        if "trailerVolume" in new_settings:
+            merged["trailerVolume"] = max(0.0, min(1.0, float(new_settings["trailerVolume"])))
+        if "showOnHome" in new_settings:
+            merged["showOnHome"] = bool(new_settings["showOnHome"])
+        if "showOnLibrary" in new_settings:
+            merged["showOnLibrary"] = bool(new_settings["showOnLibrary"])
+        if "cardWidth" in new_settings:
+            merged["cardWidth"] = max(280, min(900, int(new_settings["cardWidth"])))
+        if "cardHeightMode" in new_settings:
+            hmode = str(new_settings["cardHeightMode"])
+            merged["cardHeightMode"] = hmode if hmode in CARD_HEIGHT_MODES else "auto"
+        if "cardHeight" in new_settings:
+            merged["cardHeight"] = max(240, min(720, int(new_settings["cardHeight"])))
+        if "cardPosition" in new_settings:
+            pos = str(new_settings["cardPosition"])
+            merged["cardPosition"] = pos if pos in CARD_POSITIONS else "over_card"
+        if "descriptionLines" in new_settings:
+            merged["descriptionLines"] = max(0, min(8, int(new_settings["descriptionLines"])))
+        if "dimBackground" in new_settings:
+            merged["dimBackground"] = bool(new_settings["dimBackground"])
+        if "showActionButton" in new_settings:
+            merged["showActionButton"] = bool(new_settings["showActionButton"])
+        if "actionShortcut" in new_settings:
+            sc = str(new_settings["actionShortcut"])
+            merged["actionShortcut"] = sc if sc in ACTION_SHORTCUTS else "x"
+        if "triggerOnPointerHover" in new_settings:
+            merged["triggerOnPointerHover"] = bool(new_settings["triggerOnPointerHover"])
+        if "maxResolution" in new_settings:
+            res = int(new_settings["maxResolution"])
+            merged["maxResolution"] = res if res in (360, 480, 720, 1080) else 480
+        if "hltbDisplay" in new_settings:
+            mode = str(new_settings["hltbDisplay"])
+            merged["hltbDisplay"] = mode if mode in HLTB_MODES else "main"
+
+        return merged
+
+    async def get_settings(self) -> Dict[str, Any]:
+        return dict(self.settings)
+
+    async def save_settings(self, new_settings: Dict[str, Any]) -> Dict[str, Any]:
+        sanitized = self._sanitize_settings(new_settings)
+        try:
+            self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+            with open(self.settings_file, "w", encoding="utf-8") as fh:
+                json.dump(sanitized, fh, indent=2)
+            self.settings = sanitized
+        except Exception as exc:
+            decky.logger.error(f"Failed to save settings: {exc}")
+        return dict(self.settings)
+
+    def _read_cache(self, app_id: int) -> Tuple[Optional[Dict[str, Any]], bool]:
+        """Return (cached_data, is_fresh). Stale entries are returned with is_fresh=False."""
+        with self._db_lock:
+            if self._db_conn is None:
+                return None, False
+            row = self._db_conn.execute(
+                "SELECT data_json, fetched_at, is_error FROM game_previews WHERE app_id = ?",
+                (app_id,),
+            ).fetchone()
+
+        if row is None:
+            return None, False
+
+        data_json, fetched_at, is_error = row
+        try:
+            data = json.loads(data_json)
+        except Exception:
+            return None, False
+
+        ttl = ERROR_CACHE_TTL_SECONDS if is_error else VALID_CACHE_TTL_SECONDS
+        schema_ok = data.get("schemaVersion") == CACHE_SCHEMA_VERSION
+        is_fresh = schema_ok and (time.time() - float(fetched_at)) < ttl
+        data["cached"] = True
+        return data, is_fresh
+
+    def _write_cache(self, app_id: int, data: Dict[str, Any], is_error: bool) -> None:
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            payload = dict(data)
+            payload["cached"] = False
+            payload["schemaVersion"] = CACHE_SCHEMA_VERSION
+            self._db_conn.execute(
+                """
+                INSERT INTO game_previews (app_id, data_json, fetched_at, is_error)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(app_id) DO UPDATE SET
+                    data_json = excluded.data_json,
+                    fetched_at = excluded.fetched_at,
+                    is_error = excluded.is_error
+                """,
+                (app_id, json.dumps(payload), time.time(), 1 if is_error else 0),
+            )
+            self._db_conn.commit()
+
+    def _fetch_json_sync(self, url: str) -> Dict[str, Any]:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": "DeckyLibraryPreview/1.0 (SteamDeck)",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urllib.request.urlopen(
+                req,
+                timeout=REQUEST_TIMEOUT_SECONDS,
+                context=self._ssl_ctx,
+            ) as resp:
+                raw = resp.read().decode("utf-8", errors="replace")
+                return json.loads(raw)
+        except urllib.error.HTTPError as exc:
+            if exc.code == 429:
+                raise RateLimitError("Steam Store rate limit exceeded (HTTP 429)") from exc
+            raise
+
+    def _fetch_store_browse_reviews_sync(self, app_id: int) -> Dict[str, Any]:
+        input_payload = {
+            "ids": [{"appid": int(app_id)}],
+            "context": {"language": "english", "country_code": "US"},
+            "data_request": {"include_reviews": True},
+        }
+        encoded = urllib.parse.quote(json.dumps(input_payload, separators=(",", ":")))
+        url = f"https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json={encoded}"
+        return self._fetch_json_sync(url)
+
+    async def _fetch_from_steam(self, app_id: int) -> Dict[str, Any]:
+        details_url = f"https://store.steampowered.com/api/appdetails?appids={app_id}&l=english"
+
+        details_task = asyncio.to_thread(self._fetch_json_sync, details_url)
+        reviews_task = asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
+
+        details_res, reviews_res = await asyncio.gather(
+            details_task, reviews_task, return_exceptions=True
+        )
+
+        if isinstance(details_res, RateLimitError) or isinstance(reviews_res, RateLimitError):
+            self._rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+            raise RateLimitError("Rate limited by Steam Store API")
+
+        if isinstance(details_res, Exception):
+            raise details_res
+
+        if isinstance(reviews_res, Exception):
+            decky.logger.info(f"IStoreBrowseService reviews unavailable for app {app_id}: {reviews_res}")
+            reviews_payload = None
+        else:
+            reviews_payload = reviews_res
+        return parse_steam_responses(app_id, details_res, reviews_payload)
+
+    async def _resolve_preview(
+        self, app_id: int, stale_data: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        now = time.time()
+        if now < self._rate_limit_until:
+            if stale_data is not None:
+                return stale_data
+            return {
+                "appId": app_id,
+                "status": "rate_limited",
+                "title": None,
+                "shortDescription": "",
+                "headerImage": None,
+                "genres": [],
+                "releaseYear": None,
+                "metacriticScore": None,
+                "developers": [],
+                "reviewScoreDesc": None,
+                "reviewPercent": None,
+                "totalReviews": 0,
+                "trailer": None,
+                "screenshots": [],
+                "cached": False,
+            }
+
+        try:
+            parsed = await self._fetch_from_steam(app_id)
+            is_error = parsed.get("status") != "ok"
+            self._write_cache(app_id, parsed, is_error=is_error)
+            return parsed
+        except RateLimitError:
+            decky.logger.warning(f"Steam rate limit hit while fetching app {app_id}")
+            if stale_data is not None:
+                return stale_data
+            return {
+                "appId": app_id,
+                "status": "rate_limited",
+                "title": None,
+                "shortDescription": "",
+                "headerImage": None,
+                "genres": [],
+                "releaseYear": None,
+                "metacriticScore": None,
+                "developers": [],
+                "reviewScoreDesc": None,
+                "reviewPercent": None,
+                "totalReviews": 0,
+                "trailer": None,
+                "screenshots": [],
+                "cached": False,
+            }
+        except Exception as exc:
+            decky.logger.warning(f"Failed fetching preview for app {app_id}: {exc}")
+            if stale_data is not None:
+                return stale_data
+            error_payload = {
+                "appId": app_id,
+                "status": "error",
+                "title": None,
+                "shortDescription": "",
+                "headerImage": None,
+                "genres": [],
+                "releaseYear": None,
+                "metacriticScore": None,
+                "developers": [],
+                "reviewScoreDesc": None,
+                "reviewPercent": None,
+                "totalReviews": 0,
+                "trailer": None,
+                "screenshots": [],
+                "cached": False,
+            }
+            self._write_cache(app_id, error_payload, is_error=True)
+            return error_payload
+
+    async def get_game_preview(self, app_id: int) -> Dict[str, Any]:
+        try:
+            numeric_id = int(app_id)
+        except (TypeError, ValueError):
+            return {"appId": 0, "status": "invalid_id", "cached": False}
+
+        # Non-Steam shortcuts use high unsigned 32-bit IDs (>= 2^31)
+        if numeric_id <= 0 or numeric_id >= 2147483648:
+            return {
+                "appId": numeric_id,
+                "status": "non_steam",
+                "title": None,
+                "shortDescription": "",
+                "headerImage": None,
+                "genres": [],
+                "releaseYear": None,
+                "metacriticScore": None,
+                "developers": [],
+                "reviewScoreDesc": None,
+                "reviewPercent": None,
+                "totalReviews": 0,
+                "trailer": None,
+                "screenshots": [],
+                "cached": False,
+            }
+
+        cached_data, is_fresh = self._read_cache(numeric_id)
+        if cached_data is not None and is_fresh:
+            return cached_data
+
+        existing_task = self._inflight.get(numeric_id)
+        if existing_task is not None and not existing_task.done():
+            return await existing_task
+
+        task = asyncio.create_task(self._resolve_preview(numeric_id, cached_data))
+        self._inflight[numeric_id] = task
+        try:
+            return await task
+        finally:
+            if self._inflight.get(numeric_id) is task:
+                self._inflight.pop(numeric_id, None)
+
+    def _read_hltb_cache(self, cache_key: str) -> Tuple[Optional[Dict[str, Any]], bool]:
+        with self._db_lock:
+            if self._db_conn is None:
+                return None, False
+            row = self._db_conn.execute(
+                "SELECT data_json, fetched_at, is_error FROM hltb_cache WHERE cache_key = ?",
+                (cache_key,),
+            ).fetchone()
+
+        if row is None:
+            return None, False
+
+        data_json, fetched_at, is_error = row
+        try:
+            data = json.loads(data_json)
+        except Exception:
+            return None, False
+
+        ttl = ERROR_CACHE_TTL_SECONDS if is_error else HLTB_CACHE_TTL_SECONDS
+        schema_ok = data.get("schemaVersion") == HLTB_CACHE_SCHEMA_VERSION
+        is_fresh = schema_ok and (time.time() - float(fetched_at)) < ttl
+        data["cached"] = True
+        return data, is_fresh
+
+    def _write_hltb_cache(self, cache_key: str, data: Dict[str, Any], is_error: bool) -> None:
+        with self._db_lock:
+            if self._db_conn is None:
+                return
+            payload = dict(data)
+            payload["cached"] = False
+            payload["schemaVersion"] = HLTB_CACHE_SCHEMA_VERSION
+            self._db_conn.execute(
+                """
+                INSERT INTO hltb_cache (cache_key, data_json, fetched_at, is_error)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(cache_key) DO UPDATE SET
+                    data_json = excluded.data_json,
+                    fetched_at = excluded.fetched_at,
+                    is_error = excluded.is_error
+                """,
+                (cache_key, json.dumps(payload), time.time(), 1 if is_error else 0),
+            )
+            self._db_conn.commit()
+
+    def _fetch_text_sync(self, url: str, headers: Optional[Dict[str, str]] = None) -> str:
+        req = urllib.request.Request(
+            url,
+            headers={
+                "User-Agent": HLTB_USER_AGENT,
+                "Accept": "*/*",
+                **(headers or {}),
+            },
+        )
+        with urllib.request.urlopen(
+            req,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            context=self._ssl_ctx,
+        ) as resp:
+            return resp.read().decode("utf-8", errors="replace")
+
+    def _post_json_sync(
+        self, url: str, body: Dict[str, Any], headers: Optional[Dict[str, str]] = None
+    ) -> Dict[str, Any]:
+        encoded = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(
+            url,
+            data=encoded,
+            method="POST",
+            headers={
+                "User-Agent": HLTB_USER_AGENT,
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+                "Origin": "https://howlongtobeat.com",
+                "Referer": "https://howlongtobeat.com/",
+                **(headers or {}),
+            },
+        )
+        with urllib.request.urlopen(
+            req,
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            context=self._ssl_ctx,
+        ) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw)
+
+    def _discover_hltb_config_sync(self, force_refresh: bool = False) -> Tuple[str, Optional[str]]:
+        if not force_refresh and self._hltb_config is not None:
+            search_url, init_url, fetched_at = self._hltb_config
+            if (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
+                return search_url, init_url
+
+        discovered_search: Optional[str] = None
+        discovered_init: Optional[str] = None
+
+        try:
+            homepage = self._fetch_text_sync("https://howlongtobeat.com/")
+            chunk_paths = NEXT_SCRIPT_RE.findall(homepage)
+            prioritized = sorted(
+                dict.fromkeys(chunk_paths),
+                key=lambda p: 0 if ("_app" in p or "layout" in p) else 1,
+            )[:25]
+
+            for chunk in prioritized:
+                chunk_url = chunk if chunk.startswith("http") else f"https://howlongtobeat.com{chunk}"
+                try:
+                    js = self._fetch_text_sync(
+                        chunk_url,
+                        headers={"Referer": "https://howlongtobeat.com/"},
+                    )
+                except Exception:
+                    continue
+
+                init_match = HLTB_INIT_RE.search(js)
+                if init_match:
+                    discovered_init = init_match.group(1)
+
+                api_match = HLTB_API_RE.search(js)
+                if api_match:
+                    candidate = api_match.group(1).rstrip("/")
+                    if not candidate.endswith("/init"):
+                        discovered_search = candidate
+
+                if discovered_search is None and discovered_init is not None:
+                    discovered_search = discovered_init[: -len("/init")]
+
+                if discovered_search is not None and discovered_init is not None:
+                    break
+        except Exception as exc:
+            decky.logger.info(f"HLTB config discovery fallback to default: {exc}")
+
+        search_path = discovered_search or "/api/search/site"
+        init_path = discovered_init or f"{search_path}/init"
+        search_url = f"https://howlongtobeat.com{search_path}"
+        init_url = f"https://howlongtobeat.com{init_path}"
+
+        self._hltb_config = (search_url, init_url, time.time())
+        return search_url, init_url
+
+    def _get_hltb_auth_sync(
+        self, init_url: str, force_refresh: bool = False
+    ) -> Optional[Tuple[str, Optional[str], Optional[Any]]]:
+        if not force_refresh and self._hltb_token is not None:
+            token, hp_key, hp_val, fetched_at = self._hltb_token
+            if (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
+                return token, hp_key, hp_val
+
+        try:
+            init_raw = self._fetch_text_sync(
+                f"{init_url}?t={int(time.time() * 1000)}",
+                headers={
+                    "Referer": "https://howlongtobeat.com/",
+                    "Origin": "https://howlongtobeat.com",
+                    "Accept": "application/json",
+                },
+            )
+            init_json = json.loads(init_raw)
+            if isinstance(init_json, dict) and init_json.get("token"):
+                token = str(init_json["token"])
+                hp_key = str(init_json["hpKey"]) if init_json.get("hpKey") else None
+                hp_val = init_json.get("hpVal")
+                self._hltb_token = (token, hp_key, hp_val, time.time())
+                return token, hp_key, hp_val
+        except Exception:
+            pass
+        return None
+
+    def _query_hltb_sync(self, app_id: int, game_name: str) -> Dict[str, Any]:
+        terms = [t for t in normalize_game_title(game_name).split(" ") if t]
+        if not terms:
+            return parse_hltb_entry(None)
+
+        for attempt in range(2):
+            force = attempt > 0
+            search_url, init_url = self._discover_hltb_config_sync(force_refresh=force)
+            extra_headers: Dict[str, str] = {}
+            payload: Dict[str, Any] = {
+                "searchType": "games",
+                "searchTerms": terms,
+                "searchPage": 1,
+                "size": 20,
+                "searchOptions": {
+                    "games": {
+                        "userId": 0,
+                        "platform": "",
+                        "sortCategory": "popular",
+                        "rangeCategory": "main",
+                        "rangeTime": {"min": None, "max": None},
+                        "gameplay": {
+                            "perspective": "",
+                            "flow": "",
+                            "genre": "",
+                        },
+                        "year": "",
+                        "modifier": "",
+                    },
+                    "users": {"sortCategory": "postcount"},
+                    "lists": {"sortCategory": "follows"},
+                    "filter": "",
+                    "sort": 0,
+                    "randomizer": 0,
+                },
+                "useCache": True,
+            }
+
+            if init_url:
+                auth = self._get_hltb_auth_sync(init_url, force_refresh=force)
+                if auth is not None:
+                    token, hp_key, hp_val = auth
+                    extra_headers["x-auth-token"] = token
+                    if hp_key and hp_val is not None:
+                        extra_headers["x-hp-key"] = hp_key
+                        extra_headers["x-hp-val"] = str(hp_val)
+                        payload[hp_key] = hp_val
+
+            try:
+                res = self._post_json_sync(search_url, payload, headers=extra_headers)
+                best = select_best_hltb_match(res.get("data"), app_id, game_name)
+                return parse_hltb_entry(best)
+            except urllib.error.HTTPError as exc:
+                if exc.code in (403, 404) and attempt == 0:
+                    self._hltb_config = None
+                    self._hltb_token = None
+                    continue
+                raise
+
+        return parse_hltb_entry(None)
+
+    async def _resolve_hltb(
+        self, cache_key: str, app_id: int, game_name: str, stale_data: Optional[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        try:
+            parsed = await asyncio.to_thread(self._query_hltb_sync, app_id, game_name)
+            self._write_hltb_cache(cache_key, parsed, is_error=(parsed.get("status") != "ok"))
+            return parsed
+        except Exception as exc:
+            decky.logger.info(f"HLTB lookup failed for '{game_name}': {exc}")
+            if stale_data is not None:
+                return stale_data
+            err_payload = {
+                "status": "error",
+                "gameName": None,
+                "mainHours": None,
+                "mainExtraHours": None,
+                "completionistHours": None,
+                "allStylesHours": None,
+                "cached": False,
+            }
+            self._write_hltb_cache(cache_key, err_payload, is_error=True)
+            return err_payload
+
+    async def get_hltb_time(self, app_id: int, game_name: str) -> Dict[str, Any]:
+        norm = normalize_game_title(game_name)
+        if not norm:
+            return parse_hltb_entry(None)
+
+        try:
+            numeric_id = int(app_id)
+        except (TypeError, ValueError):
+            numeric_id = 0
+
+        cache_key = f"{numeric_id}:{norm}" if numeric_id > 0 else f"title:{norm}"
+        cached_data, is_fresh = self._read_hltb_cache(cache_key)
+        if cached_data is not None and is_fresh:
+            return cached_data
+
+        existing = self._hltb_inflight.get(cache_key)
+        if existing is not None and not existing.done():
+            return await existing
+
+        task = asyncio.create_task(
+            self._resolve_hltb(cache_key, numeric_id, game_name, cached_data)
+        )
+        self._hltb_inflight[cache_key] = task
+        try:
+            return await task
+        finally:
+            if self._hltb_inflight.get(cache_key) is task:
+                self._hltb_inflight.pop(cache_key, None)
+
+    async def clear_cache(self) -> bool:
+        try:
+            with self._db_lock:
+                if self._db_conn is not None:
+                    self._db_conn.execute("DELETE FROM game_previews")
+                    self._db_conn.execute("DELETE FROM hltb_cache")
+                    self._db_conn.commit()
+            return True
+        except Exception as exc:
+            decky.logger.error(f"Failed to clear preview cache: {exc}")
+            return False
+
+    async def get_cache_stats(self) -> Dict[str, Any]:
+        entries = 0
+        errors = 0
+        size_bytes = 0
+        try:
+            with self._db_lock:
+                if self._db_conn is not None:
+                    row = self._db_conn.execute(
+                        "SELECT COUNT(*), SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END) FROM game_previews"
+                    ).fetchone()
+                    if row:
+                        entries = int(row[0] or 0)
+                        errors = int(row[1] or 0)
+                    hltb_row = self._db_conn.execute(
+                        "SELECT COUNT(*) FROM hltb_cache"
+                    ).fetchone()
+                    if hltb_row:
+                        entries += int(hltb_row[0] or 0)
+            if self.db_path.exists():
+                size_bytes = self.db_path.stat().st_size
+        except Exception as exc:
+            decky.logger.warning(f"Failed to read cache stats: {exc}")
+
+        return {
+            "entries": entries,
+            "errors": errors,
+            "sizeBytes": size_bytes,
+        }
