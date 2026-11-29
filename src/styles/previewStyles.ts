@@ -193,6 +193,12 @@ export const PREVIEW_STYLES = `
   padding-top: 2px;
 }
 
+.dlp-meta-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
 .dlp-meta-row {
   display: flex;
   flex-wrap: wrap;
@@ -245,10 +251,11 @@ export const PREVIEW_STYLES = `
   align-items: center;
   justify-content: center;
   min-width: 24px;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 4px;
   font-size: 11px;
   font-weight: 700;
+  white-space: nowrap;
   background: rgba(102, 204, 51, 0.18);
   border: 1px solid rgba(102, 204, 51, 0.45);
   color: #8ee65c;

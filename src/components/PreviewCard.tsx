@@ -232,48 +232,56 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
             )}
           </div>
 
-          <div className="dlp-meta-row">
-            {isNonSteam ? (
-              <span className="dlp-review-pill dlp-review-neutral">
-                Non-Steam Game
-              </span>
-            ) : effectiveReviewDesc ? (
-              <span className={`dlp-review-pill dlp-review-${sentiment}`}>
-                <span>{effectiveReviewDesc}</span>
-                {effectiveReviewPercent !== null && (
-                  <span>({effectiveReviewPercent}%)</span>
-                )}
-                {reviewCountLabel && (
-                  <span className="dlp-review-count">· {reviewCountLabel}</span>
-                )}
-              </span>
-            ) : isLoading ? (
-              <div className="dlp-shimmer" style={{ width: "55%" }} />
-            ) : (
-              <span className="dlp-review-pill dlp-review-neutral">
-                No Steam Reviews
-              </span>
-            )}
-
-            {hltbLabel && (
-              <span className="dlp-hltb-pill" title="HowLongToBeat">
-                {hltbLabel}
-              </span>
-            )}
-
-            {settings.showMetacritic &&
-              preview?.metacriticScore !== null &&
-              preview?.metacriticScore !== undefined && (
-                <span className={metacriticClass} title="Metacritic">
-                  {preview.metacriticScore}
+          <div className="dlp-meta-stack">
+            <div className="dlp-meta-row">
+              {isNonSteam ? (
+                <span className="dlp-review-pill dlp-review-neutral">
+                  Non-Steam Game
+                </span>
+              ) : effectiveReviewDesc ? (
+                <span className={`dlp-review-pill dlp-review-${sentiment}`}>
+                  <span>{effectiveReviewDesc}</span>
+                  {effectiveReviewPercent !== null && (
+                    <span>({effectiveReviewPercent}%)</span>
+                  )}
+                  {reviewCountLabel && (
+                    <span className="dlp-review-count">· {reviewCountLabel}</span>
+                  )}
+                </span>
+              ) : isLoading ? (
+                <div className="dlp-shimmer" style={{ width: "55%" }} />
+              ) : (
+                <span className="dlp-review-pill dlp-review-neutral">
+                  No Steam Reviews
                 </span>
               )}
 
-            {preview?.genres?.slice(0, 3).map((genre) => (
-              <span key={genre} className="dlp-genre-tag">
-                {genre}
-              </span>
-            ))}
+              {settings.showMetacritic &&
+                preview?.metacriticScore !== null &&
+                preview?.metacriticScore !== undefined && (
+                  <span className={metacriticClass} title="Metacritic">
+                    MC: {preview.metacriticScore}
+                  </span>
+                )}
+            </div>
+
+            {hltbLabel && (
+              <div className="dlp-meta-row">
+                <span className="dlp-hltb-pill" title="HowLongToBeat">
+                  {hltbLabel}
+                </span>
+              </div>
+            )}
+
+            {preview?.genres && preview.genres.length > 0 && (
+              <div className="dlp-meta-row">
+                {preview.genres.slice(0, 3).map((genre) => (
+                  <span key={genre} className="dlp-genre-tag">
+                    {genre}
+                  </span>
+                ))}
+              </div>
+            )}
           </div>
 
           {settings.descriptionLines > 0 &&
