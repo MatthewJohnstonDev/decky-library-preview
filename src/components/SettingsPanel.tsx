@@ -17,7 +17,6 @@ import {
 import { previewController } from "../previewController";
 import { settingsStore } from "../settingsStore";
 import type {
-  ActionShortcutMode,
   CacheStats,
   CardHeightMode,
   CardPositionMode,
@@ -26,14 +25,6 @@ import type {
   PluginSettings,
   TrailerResolution,
 } from "../types";
-
-const ACTION_SHORTCUT_OPTIONS: DropdownOption[] = [
-  { data: "x", label: "X Button" },
-  { data: "y", label: "Y Button" },
-  { data: "start", label: "Menu (≡) Button" },
-  { data: "r3", label: "Right Stick Click (R3)" },
-  { data: "none", label: "Click / Touch Only" },
-];
 
 const MUTE_SHORTCUT_OPTIONS: DropdownOption[] = [
   { data: "y", label: "Y Button" },
@@ -306,28 +297,11 @@ export const SettingsPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ToggleField
-            label="Show Play / Install Button"
-            description="Show a quick Play or Install action inside the preview card."
-            checked={settings.showActionButton}
-            onChange={(showActionButton) => update({ showActionButton })}
+            label="Show Steam Genre Tags"
+            checked={settings.showGenres}
+            onChange={(showGenres) => update({ showGenres })}
           />
         </PanelSectionRow>
-
-        {settings.showActionButton && (
-          <PanelSectionRow>
-            <DropdownItem
-              label="Quick Action Button"
-              description="Controller button to trigger Play / Install while preview is open."
-              layout="below"
-              childrenContainerWidth="max"
-              rgOptions={ACTION_SHORTCUT_OPTIONS}
-              selectedOption={settings.actionShortcut}
-              onChange={(opt) =>
-                update({ actionShortcut: opt.data as ActionShortcutMode })
-              }
-            />
-          </PanelSectionRow>
-        )}
 
         <PanelSectionRow>
           <ToggleField

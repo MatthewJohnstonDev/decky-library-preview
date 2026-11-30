@@ -4,7 +4,6 @@ import { isNonSteamAppId } from "./appIdExtractor";
 import { computeAchievementProgress, mapSteamReviewScoreToDesc } from "./reviewHelpers";
 
 export {
-  formatPlaytime,
   formatReviewCount,
   getReviewSentiment,
   mapSteamReviewScoreToDesc,
@@ -183,15 +182,6 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
       Boolean(overview.BIsShortcut?.() || overview.BIsModOrShortcut?.()) ||
       isNonSteamAppId(appId);
 
-    const perClient = overview.local_per_client_data ?? overview.GetPerClientData?.("local");
-    const isInstalled = perClient?.installed === true;
-    const minutesPlayedForever = Number(
-      overview.minutes_playtime_forever ?? overview.nPlaytimeForever ?? 0
-    );
-    const lastPlayedRaw = Number(
-      overview.rt_last_time_played ?? overview.GetLastTimePlayed?.() ?? 0
-    );
-
     const rawScore = Number(
       overview.review_score_without_bombs || overview.review_score_with_bombs || 0
     );
@@ -236,25 +226,15 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
     addArt(anyStore.GetVerticalCapsuleURLForApp?.(overview));
     addArt(anyStore.GetCachedVerticalCapsuleURL?.(overview));
 
-    const gameId = String(overview.GetGameID?.() || overview.gameid || appId);
-    const sizeRaw = Number(
-      overview.size_on_disk ?? perClient?.bytes_total ?? 0
-    );
-    const sizeOnDiskBytes = Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 0;
     const deckCatRaw = Number(overview.steam_deck_compat_category || 0);
     const deckCategory = Number.isFinite(deckCatRaw) && deckCatRaw > 0 ? deckCatRaw : 0;
 
     return {
       appId,
-      gameId,
       displayName: displayName || `App ${appId}`,
       isNonSteam,
-      isInstalled,
-      minutesPlayedForever: Number.isFinite(minutesPlayedForever) ? minutesPlayedForever : 0,
-      lastPlayedTimestamp: lastPlayedRaw > 0 ? lastPlayedRaw : null,
       reviewScoreDesc,
       reviewPercent,
-      sizeOnDiskBytes,
       deckCategory,
       artworkCandidates: Array.from(artworkSet),
     };
@@ -363,69 +343,6 @@ export function hasBlockingModalOrMenu(doc: Document): boolean {
     // Ignore
   }
   return false;
-}
-
-/**
- * Launch an installed/non-Steam game or open the Steam install wizard if uninstalled.
- */
-export function launchOrInstallApp(
-  appId: number,
-  overview: LocalAppOverview | null
-): "play" | "install" | "store" {
-  if (overview === null && !isNonSteamAppId(appId)) {
-    const storeUrl = `https://store.steampowered.com/app/${appId}/`;
-    try {
-      Navigation.NavigateToSteamWeb(storeUrl);
-      return "store";
-    } catch {
-      try {
-        Navigation.NavigateToExternalWeb(storeUrl);
-      } catch {
-        // Ignore
-      }
-      return "store";
-    }
-  }
-
-  const canPlay = Boolean(
-    overview?.isInstalled || overview?.isNonSteam || isNonSteamAppId(appId)
-  );
-  const gameId = overview?.gameId || String(appId);
-  const steamClient =
-    (globalThis as unknown as { SteamClient?: any }).SteamClient ||
-    (resolveSPWindow() as unknown as { SteamClient?: any } | null)?.SteamClient;
-
-  if (canPlay) {
-    try {
-      if (steamClient?.Apps?.RunGame) {
-        steamClient.Apps.RunGame(gameId, "", -1, 100);
-        return "play";
-      }
-    } catch {
-      // Fallback to steam:// URL below
-    }
-    try {
-      steamClient?.URL?.ExecuteSteamURL?.(`steam://rungameid/${gameId}`);
-    } catch {
-      // Ignore URL execution failures
-    }
-    return "play";
-  }
-
-  try {
-    if (steamClient?.URL?.ExecuteSteamURL) {
-      steamClient.URL.ExecuteSteamURL(`steam://install/${appId}`);
-      return "install";
-    }
-  } catch {
-    // Fallback to InstallWizard below
-  }
-  try {
-    steamClient?.Installs?.OpenInstallWizard?.([appId]);
-  } catch {
-    // Ignore install wizard errors
-  }
-  return "install";
 }
 
 /**

@@ -32,13 +32,11 @@ import {
   hasBlockingModalOrMenu,
   isPreviewAllowedOnRoute,
   isSideMenuOpen,
-  launchOrInstallApp,
   resolveSPWindow,
 } from "./utils/steamClient";
 import {
   computePreloadDelayMs,
   computeVideoPrebufferDelayMs,
-  getActionShortcutButtonCode,
   getMuteShortcutButtonCode,
 } from "./utils/reviewHelpers";
 import { AsyncLruCache } from "./utils/memoryCache";
@@ -1023,18 +1021,6 @@ class PreviewController {
       const buttonCode = detail?.button;
       if (typeof buttonCode !== "number") return;
 
-      if (this.state.settings.showActionButton) {
-        const actionCode = getActionShortcutButtonCode(
-          this.state.settings.actionShortcut
-        );
-        if (actionCode !== null && buttonCode === actionCode) {
-          evt.preventDefault();
-          evt.stopPropagation();
-          this.triggerPrimaryAction();
-          return;
-        }
-      }
-
       if (this.state.settings.autoPlayTrailer) {
         const muteCode = getMuteShortcutButtonCode(
           this.state.settings.muteShortcut
@@ -1190,23 +1176,6 @@ class PreviewController {
       styleEl?.remove();
       rootEl?.remove();
     };
-  }
-
-  /**
-   * Launch an installed/non-Steam game or open Steam's install wizard for an uninstalled game.
-   */
-  triggerPrimaryAction(): void {
-    const target = this.state.activeTarget;
-    if (!target) return;
-    const overview =
-      this.state.activeLocalOverview || getLocalAppOverview(target.appId);
-    const appId = target.appId;
-    this.dismissPreview("action-triggered");
-    const action = launchOrInstallApp(appId, overview);
-    if (action === "play") {
-      this.achievementCache.delete(appId);
-    }
-    diagnosticsStore.update({ lastState: `action:${action}` });
   }
 
   /**

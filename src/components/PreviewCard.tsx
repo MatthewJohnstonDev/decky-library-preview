@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { FaDownload, FaPlay, FaStore, FaTrophy } from "react-icons/fa";
+import { FaTrophy } from "react-icons/fa";
 import type {
   AchievementProgress,
   CardTarget,
@@ -11,11 +11,8 @@ import type {
 } from "../types";
 import { computePreviewPosition } from "../utils/positioning";
 import {
-  formatDiskSize,
   formatHltbDisplay,
-  formatPlaytime,
   formatReviewCount,
-  getActionShortcutLabel,
   getDeckBadgeInfo,
   getMuteShortcutLabel,
   getProtonDbBadgeInfo,
@@ -33,7 +30,6 @@ interface PreviewCardProps {
   minHoverElapsed: boolean;
   trailerMutedOverride?: boolean | null;
   settings: PluginSettings;
-  onPrimaryAction?: () => void;
   onRevealedChange?: (revealed: boolean) => void;
 }
 
@@ -47,7 +43,6 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   minHoverElapsed,
   trailerMutedOverride,
   settings,
-  onPrimaryAction,
   onRevealedChange,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -94,7 +89,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     settings.descriptionLines,
     settings.showAchievements,
     settings.showMetacritic,
-    settings.showActionButton,
+    settings.showGenres,
     settings.hltbDisplay,
   ]);
 
@@ -205,9 +200,6 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     settings.showCompatibilityBadges && !isNonSteam
       ? getProtonDbBadgeInfo(preview?.protondbTier)
       : null;
-  const diskSizeLabel = localOverview?.isInstalled
-    ? formatDiskSize(localOverview.sizeOnDiskBytes)
-    : null;
   const effectiveMuted = trailerMutedOverride ?? settings.muteTrailer;
   const muteShortcutLabel = getMuteShortcutLabel(settings.muteShortcut);
 
@@ -324,7 +316,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
               </div>
             )}
 
-            {preview?.genres && preview.genres.length > 0 && (
+            {settings.showGenres && preview?.genres && preview.genres.length > 0 && (
               <div className="dlp-meta-row">
                 {preview.genres.slice(0, 3).map((genre) => (
                   <span key={genre} className="dlp-genre-tag">
@@ -376,78 +368,6 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                 </div>
               </div>
             )}
-
-          {(settings.showActionButton ||
-            localOverview ||
-            (preview?.developers && preview.developers.length > 0)) && (
-            <div className="dlp-footer">
-              <div className="dlp-footer-meta">
-                {localOverview ? (
-                  <>
-                    <span className="dlp-status-badge">
-                      {localOverview.isInstalled && (
-                        <span className="dlp-installed-dot" />
-                      )}
-                      <span>
-                        {localOverview.isInstalled ? "Installed" : "Not Installed"}
-                      </span>
-                    </span>
-                    <span>· {formatPlaytime(localOverview.minutesPlayedForever)}</span>
-                    {diskSizeLabel && <span>· {diskSizeLabel}</span>}
-                  </>
-                ) : (
-                  <span>{preview?.developers.join(", ")}</span>
-                )}
-              </div>
-
-              {settings.showActionButton && target.appId > 0 && (() => {
-                const isOwned = Boolean(localOverview || isNonSteam);
-                const canPlay = Boolean(localOverview?.isInstalled || isNonSteam);
-                const shortcutLabel = getActionShortcutLabel(settings.actionShortcut);
-                const actionClass = !isOwned
-                  ? "dlp-action-store"
-                  : canPlay
-                    ? "dlp-action-play"
-                    : "dlp-action-install";
-                const actionText = !isOwned
-                  ? "View in Store"
-                  : canPlay
-                    ? "Play"
-                    : "Install";
-                return (
-                  <button
-                    type="button"
-                    tabIndex={-1}
-                    className={`dlp-action-btn ${actionClass}`}
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onPointerDown={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                    }}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onPrimaryAction?.();
-                    }}
-                  >
-                    {shortcutLabel && (
-                      <span className="dlp-action-glyph">{shortcutLabel}</span>
-                    )}
-                    {!isOwned ? (
-                      <FaStore size={10} />
-                    ) : canPlay ? (
-                      <FaPlay size={10} />
-                    ) : (
-                      <FaDownload size={10} />
-                    )}
-                    <span>{actionText}</span>
-                  </button>
-                );
-              })()}
-            </div>
-          )}
         </div>
       </div>
     </>

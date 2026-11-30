@@ -72,7 +72,6 @@ export const PreviewOverlay: React.FC = () => {
         minHoverElapsed={state.activeMinHoverElapsed}
         trailerMutedOverride={state.activeTrailerMuted}
         settings={state.settings}
-        onPrimaryAction={() => previewController.triggerPrimaryAction()}
         onRevealedChange={(rev) => {
           if (state.activeTarget) {
             previewController.setCardRevealed(state.activeTarget.appId, rev);
@@ -118,7 +117,6 @@ export const LibraryPreviewHost: React.FC = () => {
         minHoverElapsed={state.activeMinHoverElapsed}
         trailerMutedOverride={state.activeTrailerMuted}
         settings={state.settings}
-        onPrimaryAction={() => previewController.triggerPrimaryAction()}
         onRevealedChange={(rev) => {
           if (state.activeTarget) {
             previewController.setCardRevealed(state.activeTarget.appId, rev);

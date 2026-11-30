@@ -1,6 +1,5 @@
 import type {
   AchievementProgress,
-  ActionShortcutMode,
   HltbData,
   HltbDisplayMode,
   MuteShortcutMode,
@@ -51,13 +50,6 @@ export function formatReviewCount(total: number): string {
   if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(1)}M`;
   if (total >= 1_000) return `${(total / 1_000).toFixed(1)}K`;
   return String(total);
-}
-
-export function formatPlaytime(minutes: number): string {
-  if (!Number.isFinite(minutes) || minutes <= 0) return "Unplayed";
-  if (minutes < 60) return `${Math.round(minutes)}m played`;
-  const hours = minutes / 60;
-  return `${hours >= 10 ? Math.round(hours) : hours.toFixed(1)}h played`;
 }
 
 export function formatHltbHours(hours: number | null | undefined): string {
@@ -137,34 +129,6 @@ export function computeVideoPrebufferDelayMs(
   return Math.max(300, Math.floor(hoverDelayMs * 0.5));
 }
 
-const ACTION_SHORTCUT_CODES: Record<ActionShortcutMode, number | null> = {
-  x: 3,     // GamepadButton.SECONDARY
-  y: 4,     // GamepadButton.OPTIONS
-  start: 14, // GamepadButton.START
-  r3: 16,   // GamepadButton.RSTICK_CLICK
-  none: null,
-};
-
-const ACTION_SHORTCUT_LABELS: Record<ActionShortcutMode, string | null> = {
-  x: "X",
-  y: "Y",
-  start: "≡",
-  r3: "R3",
-  none: null,
-};
-
-export function getActionShortcutButtonCode(
-  mode: ActionShortcutMode
-): number | null {
-  return ACTION_SHORTCUT_CODES[mode] ?? null;
-}
-
-export function getActionShortcutLabel(
-  mode: ActionShortcutMode
-): string | null {
-  return ACTION_SHORTCUT_LABELS[mode] ?? null;
-}
-
 export function computeAchievementProgress(
   achieved: number,
   total: number
@@ -225,22 +189,6 @@ export function getMuteShortcutLabel(
   mode: MuteShortcutMode
 ): string | null {
   return MUTE_SHORTCUT_LABELS[mode] ?? null;
-}
-
-export function formatDiskSize(bytes: number | null | undefined): string | null {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
-    return null;
-  }
-  const mb = bytes / (1024 * 1024);
-  if (mb < 1024) {
-    return `${Math.max(1, Math.round(mb))} MB`;
-  }
-  const gb = mb / 1024;
-  if (gb < 1024) {
-    return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1)} GB`;
-  }
-  const tb = gb / 1024;
-  return `${tb.toFixed(1)} TB`;
 }
 
 export function getDeckBadgeInfo(

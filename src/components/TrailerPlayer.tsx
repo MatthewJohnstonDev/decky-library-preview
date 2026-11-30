@@ -269,7 +269,6 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
           preload="auto"
         />
       )}
-      <div className="dlp-media-scrim" />
       {(deckBadge || protonBadge) && (
         <div className="dlp-compat-overlay">
           {deckBadge && (

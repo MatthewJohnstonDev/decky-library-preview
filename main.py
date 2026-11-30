@@ -31,7 +31,6 @@ HLTB_CACHE_SCHEMA_VERSION = 2
 HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
 CARD_POSITIONS = ("over_card", "center", "top_right", "bottom_right", "bottom_center")
 CARD_HEIGHT_MODES = ("auto", "manual")
-ACTION_SHORTCUTS = ("x", "y", "start", "r3", "none")
 MUTE_SHORTCUTS = ("y", "l3", "r3", "none")
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
@@ -51,8 +50,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "cardPosition": "over_card",
     "descriptionLines": 3,
     "dimBackground": False,
-    "showActionButton": True,
-    "actionShortcut": "x",
+    "showGenres": False,
     "showAchievements": True,
     "showMetacritic": True,
     "showCompatibilityBadges": True,
@@ -542,11 +540,8 @@ class Plugin:
             merged["descriptionLines"] = max(0, min(8, int(new_settings["descriptionLines"])))
         if "dimBackground" in new_settings:
             merged["dimBackground"] = bool(new_settings["dimBackground"])
-        if "showActionButton" in new_settings:
-            merged["showActionButton"] = bool(new_settings["showActionButton"])
-        if "actionShortcut" in new_settings:
-            sc = str(new_settings["actionShortcut"])
-            merged["actionShortcut"] = sc if sc in ACTION_SHORTCUTS else "x"
+        if "showGenres" in new_settings:
+            merged["showGenres"] = bool(new_settings["showGenres"])
         if "muteShortcut" in new_settings:
             ms = str(new_settings["muteShortcut"])
             merged["muteShortcut"] = ms if ms in MUTE_SHORTCUTS else "y"

@@ -172,6 +172,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         defaults = await self.plugin.get_settings()
         self.assertTrue(defaults["enabled"])
         self.assertTrue(defaults["waitForTrailerReady"])
+        self.assertFalse(defaults["showGenres"])
         self.assertEqual(defaults["hoverDelayMs"], 1500)
 
         saved = await self.plugin.save_settings(
@@ -183,8 +184,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
                 "cardPosition": "center",
                 "descriptionLines": 12,
                 "dimBackground": True,
-                "showActionButton": False,
-                "actionShortcut": "y",
+                "showGenres": True,
                 "muteShortcut": "l3",
                 "screenshotSlideshow": False,
                 "showAchievements": False,
@@ -208,8 +208,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["cardPosition"], "center")
         self.assertEqual(saved["descriptionLines"], 8)
         self.assertTrue(saved["dimBackground"])
-        self.assertFalse(saved["showActionButton"])
-        self.assertEqual(saved["actionShortcut"], "y")
+        self.assertTrue(saved["showGenres"])
         self.assertFalse(saved["autoPlayTrailer"])
         self.assertEqual(saved["maxResolution"], 720)
 
@@ -218,13 +217,11 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             "cardHeightMode": "invalid",
             "cardHeight": 50,
             "cardPosition": "invalid",
-            "actionShortcut": "invalid",
         })
         self.assertEqual(wide["cardWidth"], 880)
         self.assertEqual(wide["cardHeightMode"], "auto")
         self.assertEqual(wide["cardHeight"], 240)
         self.assertEqual(wide["cardPosition"], "over_card")
-        self.assertEqual(wide["actionShortcut"], "x")
 
         # Reload into a fresh Plugin instance to verify disk persistence
         reloaded_plugin = main.Plugin()
@@ -235,6 +232,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reloaded["maxResolution"], 720)
             self.assertEqual(reloaded["cardWidth"], 880)
             self.assertTrue(reloaded["dimBackground"])
+            self.assertTrue(reloaded["showGenres"])
         finally:
             await reloaded_plugin._unload()
 

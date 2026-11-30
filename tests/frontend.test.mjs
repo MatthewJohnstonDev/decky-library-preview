@@ -15,11 +15,8 @@ import {
   computePreloadDelayMs,
   computeVideoPrebufferDelayMs,
   formatAchievementSummary,
-  formatDiskSize,
   formatHltbDisplay,
   formatHltbHours,
-  getActionShortcutButtonCode,
-  getActionShortcutLabel,
   getDeckBadgeInfo,
   getMuteShortcutButtonCode,
   getMuteShortcutLabel,
@@ -289,20 +286,6 @@ test("computePreviewPosition supports center, corners, bottom_center, custom hei
   assert.equal(clamped.height, 800 - 96);
 });
 
-test("getActionShortcutButtonCode and getActionShortcutLabel map controller modes", () => {
-  assert.equal(getActionShortcutButtonCode("x"), 3);
-  assert.equal(getActionShortcutButtonCode("y"), 4);
-  assert.equal(getActionShortcutButtonCode("start"), 14);
-  assert.equal(getActionShortcutButtonCode("r3"), 16);
-  assert.equal(getActionShortcutButtonCode("none"), null);
-
-  assert.equal(getActionShortcutLabel("x"), "X");
-  assert.equal(getActionShortcutLabel("y"), "Y");
-  assert.equal(getActionShortcutLabel("start"), "≡");
-  assert.equal(getActionShortcutLabel("r3"), "R3");
-  assert.equal(getActionShortcutLabel("none"), null);
-});
-
 test("computeAchievementProgress and formatAchievementSummary compute X/Y and percentage accurately", () => {
   assert.equal(computeAchievementProgress(0, 0), null);
   assert.deepEqual(computeAchievementProgress(0, 40), {
@@ -335,10 +318,7 @@ test("computeVideoPrebufferDelayMs stages trailer silently before hover delay ex
   assert.equal(computeVideoPrebufferDelayMs(900, true), 450);
 });
 
-test("formatDiskSize, badge helpers, and mute shortcut mappings work accurately", () => {
-  assert.equal(formatDiskSize(0), null);
-  assert.equal(formatDiskSize(500 * 1024 * 1024), "500 MB");
-  assert.equal(formatDiskSize(45.3 * 1024 * 1024 * 1024), "45.3 GB");
+test("Badge helpers and mute shortcut mappings work accurately", () => {
 
   assert.deepEqual(getDeckBadgeInfo(3), { label: "Deck Verified", tone: "verified" });
   assert.deepEqual(getDeckBadgeInfo(2), { label: "Deck Playable", tone: "playable" });

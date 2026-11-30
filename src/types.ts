@@ -7,7 +7,6 @@ export type CardPositionMode =
   | "bottom_right"
   | "bottom_center";
 export type CardHeightMode = "auto" | "manual";
-export type ActionShortcutMode = "x" | "y" | "start" | "r3" | "none";
 export type MuteShortcutMode = "y" | "l3" | "r3" | "none";
 
 export interface PluginSettings {
@@ -27,8 +26,7 @@ export interface PluginSettings {
   cardPosition: CardPositionMode;
   descriptionLines: number;
   dimBackground: boolean;
-  showActionButton: boolean;
-  actionShortcut: ActionShortcutMode;
+  showGenres: boolean;
   showAchievements: boolean;
   showMetacritic: boolean;
   showCompatibilityBadges: boolean;
@@ -54,8 +52,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   cardPosition: "over_card",
   descriptionLines: 3,
   dimBackground: false,
-  showActionButton: true,
-  actionShortcut: "x",
+  showGenres: false,
   showAchievements: true,
   showMetacritic: true,
   showCompatibilityBadges: true,
@@ -120,15 +117,10 @@ export interface AchievementProgress {
 
 export interface LocalAppOverview {
   appId: number;
-  gameId: string;
   displayName: string;
   isNonSteam: boolean;
-  isInstalled: boolean;
-  minutesPlayedForever: number;
-  lastPlayedTimestamp: number | null;
   reviewScoreDesc: string | null;
   reviewPercent: number | null;
-  sizeOnDiskBytes?: number;
   deckCategory?: number;
   artworkCandidates: string[];
 }

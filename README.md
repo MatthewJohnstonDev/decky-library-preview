@@ -1,6 +1,6 @@
 # Library Preview (Decky Loader Plugin)
 
-A Decky Loader plugin for SteamOS / Steam Big Picture Mode that expands a rich floating preview card when you focus or hover over a game across **Home**, **Library**, or unowned **Wishlist** cards—showing **Title**, **Steam Review Score**, **Metacritic Score**, **Steam Deck & ProtonDB Compatibility**, **HowLongToBeat Time**, **Achievement Progress**, **Genres**, **Short Description**, **Installed Size & Playtime**, a context-aware **Play / Install / View in Store** button, and an auto-playing **Trailer** or **Screenshot Slideshow**.
+A Decky Loader plugin for SteamOS and Steam Big Picture Mode. Hover over or focus a game on Home, in the Library, or on the Wishlist to see its trailer or screenshot slideshow alongside Steam reviews, Metacritic, Steam Deck and ProtonDB compatibility, HowLongToBeat times, achievement progress, and a short description.
 
 ## Features
 
@@ -8,9 +8,8 @@ A Decky Loader plugin for SteamOS / Steam Big Picture Mode that expands a rich f
 - **Pre-Buffered Trailers + Mute Toggle (`hls.js` + MP4/WebM)**: Pre-buffers trailers silently during your hover delay and waits until the video frame is ready before revealing the card (eliminating art-to-video flicker), with a configurable controller shortcut (`Y`, `L3`, `R3`) to mute/unmute audio live.
 - **Screenshot Slideshow Fallback**: Automatically cycles Steam store screenshots whenever a game has no playable trailer (or when trailers are disabled).
 - **Steam Deck Verified + ProtonDB Badges**: Displays Valve's Steam Deck compatibility (`Verified` / `Playable` / `Unsupported`) alongside community ProtonDB tiers (`Platinum` → `Borked` / `Native`).
-- **Achievement Counter, Playtime & Disk Size**: Shows `X / Y Achievements` with percentage and progress bar (gold at 100%) plus local playtime and installed disk size.
-- **Context-Aware Quick Action Button**: Launches installed/Non-Steam games (**Play**), opens install dialogs for unowned-installed library titles (**Install**), or jumps straight to the Steam Store for unowned games (**View in Store**).
-- **Flexible Card Layout & Toggleable Elements**: Customize position (`Over Card`, `Center`, `Top Right`, `Bottom Right`, `Bottom Center`), width (`280–900 px`), height (`Auto` / `Manual`), description lines, dimmed backdrop, and toggle Achievements / Metacritic / Compatibility badges individually.
+- **Achievement Counter**: Shows `X / Y Achievements` with a percentage and progress bar (gold at 100%).
+- **Flexible Card Layout & Toggleable Elements**: Customize position (`Over Card`, `Center`, `Top Right`, `Bottom Right`, `Bottom Center`), width (`280–900 px`), height (`Auto` / `Manual`), description lines, dimmed backdrop, and toggle Achievements, Metacritic, Compatibility badges, or Steam genre tags. Genre tags are off by default.
 
 ## Installation on Steam Deck
 
