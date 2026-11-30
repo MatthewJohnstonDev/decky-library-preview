@@ -48,10 +48,12 @@ export function computePreviewPosition(
   const descLines = options.descriptionLines ?? 3;
   const autoEstimated = Math.min(
     availableHeight,
-    Math.max(260, Math.round(cardWidth * (9 / 16)) + 142 + descLines * 18)
+    Math.max(280, Math.round(cardWidth * (9 / 16)) + 250 + descLines * 19)
   );
-  const layoutHeight =
-    explicitHeight ?? options.estimatedHeight ?? autoEstimated;
+  const layoutHeight = Math.min(
+    availableHeight,
+    explicitHeight ?? options.estimatedHeight ?? autoEstimated
+  );
 
   const minLeft = sideMargin;
   const maxLeft = Math.max(minLeft, viewport.width - sideMargin - cardWidth);
@@ -114,6 +116,7 @@ export function computePreviewPosition(
     top: Math.round(top),
     width: Math.round(cardWidth),
     height: explicitHeight !== null ? Math.round(explicitHeight) : null,
+    maxHeight: Math.round(availableHeight),
     originX,
     originY,
   };

@@ -159,6 +159,7 @@ export interface PositionedRect {
   top: number;
   width: number;
   height: number | null;
+  maxHeight?: number;
   originX: "left" | "center" | "right";
   originY: "top" | "center" | "bottom";
 }

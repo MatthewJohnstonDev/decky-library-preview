@@ -73,7 +73,8 @@ export const PREVIEW_STYLES = `
   aspect-ratio: 16 / 9;
   background: #0b0e14;
   overflow: hidden;
-  flex-shrink: 0;
+  flex: 0 1 auto;
+  min-height: 115px;
 }
 
 .dlp-card-fixed-height .dlp-media {
@@ -160,6 +161,7 @@ export const PREVIEW_STYLES = `
 
 .dlp-body {
   flex: 0 0 auto;
+  min-height: 0;
   padding: 12px 14px 14px;
   display: flex;
   flex-direction: column;
@@ -369,6 +371,7 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-footer {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -566,6 +569,19 @@ export const PREVIEW_STYLES = `
   }
   100% {
     background-position: -200% 0;
+  }
+}
+
+@media (max-height: 850px) {
+  .dlp-body {
+    padding: 10px 12px 11px;
+    gap: 6px;
+  }
+  .dlp-meta-stack {
+    gap: 4px;
+  }
+  .dlp-footer {
+    padding-top: 6px;
   }
 }
 `;

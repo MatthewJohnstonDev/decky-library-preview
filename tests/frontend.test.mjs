@@ -35,10 +35,11 @@ test("computePreviewPosition centers card within safe Steam Deck viewport", () =
   );
 
   assert.equal(pos.width, 380);
+  assert.equal(pos.maxHeight, 800 - 96);
   assert.equal(pos.originX, "center");
   assert.equal(pos.left, 400);
   assert.ok(pos.top >= 48);
-  assert.ok(pos.top + 410 <= 800 - 48);
+  assert.ok(pos.top + 521 <= 800 - 48);
 });
 
 test("computePreviewPosition clamps cards near top-left and bottom-right edges", () => {
@@ -58,9 +59,17 @@ test("computePreviewPosition clamps cards near top-left and bottom-right edges",
     { cardWidth: 380 }
   );
   assert.equal(bottomRight.left, 1280 - 16 - 380);
-  assert.equal(bottomRight.top, 800 - 48 - 410);
+  assert.equal(bottomRight.top, 800 - 48 - 521);
   assert.equal(bottomRight.originX, "right");
   assert.equal(bottomRight.originY, "bottom");
+
+  // Explicit measured height prevents bottom cut-off on Steam Deck 1280x800
+  const measuredBottom = computePreviewPosition(
+    { left: 1120, top: 560, width: 160, height: 240, right: 1280, bottom: 800 },
+    { width: 1280, height: 800 },
+    { cardWidth: 380, estimatedHeight: 560 }
+  );
+  assert.ok(measuredBottom.top + 560 <= 800 - 48);
 });
 
 test("extractAppIdFromImageUrl extracts appids from Steam asset URLs including underscore variants", () => {

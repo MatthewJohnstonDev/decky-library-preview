@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { FaDownload, FaPlay, FaStore, FaTrophy } from "react-icons/fa";
 import type {
   AchievementProgress,
@@ -50,11 +50,60 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   onPrimaryAction,
   onRevealedChange,
 }) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
+
+  useEffect(() => {
+    setMeasuredHeight(null);
+  }, [target.appId, settings.cardWidth]);
+
+  useLayoutEffect(() => {
+    const el = cardRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const h = Math.round(el.getBoundingClientRect().height || el.offsetHeight || 0);
+      if (h > 0) {
+        setMeasuredHeight((prev) =>
+          prev !== null && Math.abs(prev - h) < 2 ? prev : h
+        );
+      }
+    };
+
+    measure();
+
+    const ResizeObs =
+      el.ownerDocument?.defaultView?.ResizeObserver ??
+      (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
+    if (!ResizeObs) return;
+
+    const ro = new ResizeObs(() => measure());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [
+    target.appId,
+    preview,
+    hltb,
+    achievements,
+    localOverview,
+    viewport.width,
+    viewport.height,
+    settings.cardWidth,
+    settings.cardHeightMode,
+    settings.cardHeight,
+    settings.descriptionLines,
+    settings.showAchievements,
+    settings.showMetacritic,
+    settings.showActionButton,
+    settings.hltbDisplay,
+  ]);
+
   const pos = computePreviewPosition(target.rect, viewport, {
     cardWidth: settings.cardWidth,
     cardHeight: settings.cardHeightMode === "manual" ? settings.cardHeight : 0,
     position: settings.cardPosition,
     descriptionLines: settings.descriptionLines,
+    estimatedHeight: measuredHeight ?? undefined,
   });
 
   const isLoading = preview === null || preview.status === "loading";
@@ -196,6 +245,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
         <div className="dlp-backdrop" aria-hidden="true" />
       )}
       <div
+        ref={cardRef}
         className={`dlp-card${pos.height !== null ? " dlp-card-fixed-height" : ""}${
           isRevealed ? "" : " dlp-card-hidden"
         }`}
@@ -204,6 +254,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           left: `${pos.left}px`,
           top: `${pos.top}px`,
           width: `${pos.width}px`,
+          ...(pos.maxHeight ? { maxHeight: `${pos.maxHeight}px` } : {}),
           ...(pos.height !== null ? { height: `${pos.height}px` } : {}),
           transformOrigin: `${pos.originX} ${pos.originY}`,
         }}
