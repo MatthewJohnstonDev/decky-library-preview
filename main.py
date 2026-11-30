@@ -408,6 +408,8 @@ class Plugin:
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
         self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
         self._rate_limit_until: float = 0.0
+        self._reviews_rate_limit_until: float = 0.0
+        self._cache_generation: int = 0
         self._ssl_ctx: Optional[ssl.SSLContext] = None
 
     async def _main(self) -> None:
@@ -606,9 +608,17 @@ class Plugin:
         data["cached"] = True
         return data, is_fresh
 
-    def _write_cache(self, app_id: int, data: Dict[str, Any], is_error: bool) -> None:
+    def _write_cache(
+        self,
+        app_id: int,
+        data: Dict[str, Any],
+        is_error: bool,
+        cache_generation: Optional[int] = None,
+    ) -> None:
         with self._db_lock:
             if self._db_conn is None:
+                return
+            if cache_generation is not None and self._cache_generation != cache_generation:
                 return
             payload = dict(data)
             payload["cached"] = False
@@ -665,25 +675,42 @@ class Plugin:
         details_url = f"https://store.steampowered.com/api/appdetails?appids={app_id}&l=english"
 
         details_task = asyncio.to_thread(self._fetch_json_sync, details_url)
-        reviews_task = asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
+        reviews_in_cooldown = time.time() < self._reviews_rate_limit_until
+        reviews_task = (
+            None
+            if reviews_in_cooldown
+            else asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
+        )
         protondb_task = asyncio.to_thread(self._fetch_protondb_sync, app_id)
 
-        details_res, reviews_res, protondb_res = await asyncio.gather(
-            details_task, reviews_task, protondb_task, return_exceptions=True
-        )
+        if reviews_task is not None:
+            details_res, reviews_res, protondb_res = await asyncio.gather(
+                details_task, reviews_task, protondb_task, return_exceptions=True
+            )
+        else:
+            details_res, protondb_res = await asyncio.gather(
+                details_task, protondb_task, return_exceptions=True
+            )
+            reviews_res = None
 
-        if isinstance(details_res, RateLimitError) or isinstance(reviews_res, RateLimitError):
+        if isinstance(reviews_res, RateLimitError):
+            self._reviews_rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+            decky.logger.warning(
+                f"IStoreBrowseService reviews rate limited for app {app_id}; continuing without reviews"
+            )
+            reviews_payload = None
+        elif isinstance(reviews_res, Exception):
+            decky.logger.info(f"IStoreBrowseService reviews unavailable for app {app_id}: {reviews_res}")
+            reviews_payload = None
+        else:
+            reviews_payload = reviews_res
+
+        if isinstance(details_res, RateLimitError):
             self._rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
             raise RateLimitError("Rate limited by Steam Store API")
 
         if isinstance(details_res, Exception):
             raise details_res
-
-        if isinstance(reviews_res, Exception):
-            decky.logger.info(f"IStoreBrowseService reviews unavailable for app {app_id}: {reviews_res}")
-            reviews_payload = None
-        else:
-            reviews_payload = reviews_res
 
         protondb_payload = (
             None if isinstance(protondb_res, Exception) else protondb_res
@@ -693,11 +720,16 @@ class Plugin:
         )
 
     async def _resolve_preview(
-        self, app_id: int, stale_data: Optional[Dict[str, Any]]
+        self,
+        app_id: int,
+        stale_data: Optional[Dict[str, Any]],
+        cache_generation: Optional[int] = None,
     ) -> Dict[str, Any]:
         now = time.time()
         if now < self._rate_limit_until:
-            if stale_data is not None:
+            if stale_data is not None and (
+                cache_generation is None or self._cache_generation == cache_generation
+            ):
                 return stale_data
             return {
                 "appId": app_id,
@@ -720,11 +752,18 @@ class Plugin:
         try:
             parsed = await self._fetch_from_steam(app_id)
             is_error = parsed.get("status") != "ok"
-            self._write_cache(app_id, parsed, is_error=is_error)
+            self._write_cache(
+                app_id,
+                parsed,
+                is_error=is_error,
+                cache_generation=cache_generation,
+            )
             return parsed
         except RateLimitError:
             decky.logger.warning(f"Steam rate limit hit while fetching app {app_id}")
-            if stale_data is not None:
+            if stale_data is not None and (
+                cache_generation is None or self._cache_generation == cache_generation
+            ):
                 return stale_data
             return {
                 "appId": app_id,
@@ -745,7 +784,9 @@ class Plugin:
             }
         except Exception as exc:
             decky.logger.warning(f"Failed fetching preview for app {app_id}: {exc}")
-            if stale_data is not None:
+            if stale_data is not None and (
+                cache_generation is None or self._cache_generation == cache_generation
+            ):
                 return stale_data
             error_payload = {
                 "appId": app_id,
@@ -764,7 +805,12 @@ class Plugin:
                 "screenshots": [],
                 "cached": False,
             }
-            self._write_cache(app_id, error_payload, is_error=True)
+            self._write_cache(
+                app_id,
+                error_payload,
+                is_error=True,
+                cache_generation=cache_generation,
+            )
             return error_payload
 
     async def get_game_preview(self, app_id: int) -> Dict[str, Any]:
@@ -801,7 +847,10 @@ class Plugin:
         if existing_task is not None and not existing_task.done():
             return await existing_task
 
-        task = asyncio.create_task(self._resolve_preview(numeric_id, cached_data))
+        cache_generation = self._cache_generation
+        task = asyncio.create_task(
+            self._resolve_preview(numeric_id, cached_data, cache_generation=cache_generation)
+        )
         self._inflight[numeric_id] = task
         try:
             return await task
@@ -833,9 +882,17 @@ class Plugin:
         data["cached"] = True
         return data, is_fresh
 
-    def _write_hltb_cache(self, cache_key: str, data: Dict[str, Any], is_error: bool) -> None:
+    def _write_hltb_cache(
+        self,
+        cache_key: str,
+        data: Dict[str, Any],
+        is_error: bool,
+        cache_generation: Optional[int] = None,
+    ) -> None:
         with self._db_lock:
             if self._db_conn is None:
+                return
+            if cache_generation is not None and self._cache_generation != cache_generation:
                 return
             payload = dict(data)
             payload["cached"] = False
@@ -1037,15 +1094,27 @@ class Plugin:
         return parse_hltb_entry(None)
 
     async def _resolve_hltb(
-        self, cache_key: str, app_id: int, game_name: str, stale_data: Optional[Dict[str, Any]]
+        self,
+        cache_key: str,
+        app_id: int,
+        game_name: str,
+        stale_data: Optional[Dict[str, Any]],
+        cache_generation: Optional[int] = None,
     ) -> Dict[str, Any]:
         try:
             parsed = await asyncio.to_thread(self._query_hltb_sync, app_id, game_name)
-            self._write_hltb_cache(cache_key, parsed, is_error=(parsed.get("status") != "ok"))
+            self._write_hltb_cache(
+                cache_key,
+                parsed,
+                is_error=(parsed.get("status") != "ok"),
+                cache_generation=cache_generation,
+            )
             return parsed
         except Exception as exc:
             decky.logger.info(f"HLTB lookup failed for '{game_name}': {exc}")
-            if stale_data is not None:
+            if stale_data is not None and (
+                cache_generation is None or self._cache_generation == cache_generation
+            ):
                 return stale_data
             err_payload = {
                 "status": "error",
@@ -1056,7 +1125,12 @@ class Plugin:
                 "allStylesHours": None,
                 "cached": False,
             }
-            self._write_hltb_cache(cache_key, err_payload, is_error=True)
+            self._write_hltb_cache(
+                cache_key,
+                err_payload,
+                is_error=True,
+                cache_generation=cache_generation,
+            )
             return err_payload
 
     async def get_hltb_time(self, app_id: int, game_name: str) -> Dict[str, Any]:
@@ -1078,8 +1152,15 @@ class Plugin:
         if existing is not None and not existing.done():
             return await existing
 
+        cache_generation = self._cache_generation
         task = asyncio.create_task(
-            self._resolve_hltb(cache_key, numeric_id, game_name, cached_data)
+            self._resolve_hltb(
+                cache_key,
+                numeric_id,
+                game_name,
+                cached_data,
+                cache_generation=cache_generation,
+            )
         )
         self._hltb_inflight[cache_key] = task
         try:
@@ -1091,6 +1172,9 @@ class Plugin:
     async def clear_cache(self) -> bool:
         try:
             with self._db_lock:
+                self._cache_generation += 1
+                self._inflight.clear()
+                self._hltb_inflight.clear()
                 if self._db_conn is not None:
                     self._db_conn.execute("DELETE FROM game_previews")
                     self._db_conn.execute("DELETE FROM hltb_cache")

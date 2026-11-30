@@ -26,6 +26,7 @@ import {
   getProtonDbBadgeInfo,
   mapSteamReviewScoreToDesc,
 } from "../src/utils/reviewHelpers.ts";
+import { AsyncLruCache } from "../src/utils/memoryCache.ts";
 
 test("computePreviewPosition centers card within safe Steam Deck viewport", () => {
   const pos = computePreviewPosition(
@@ -356,4 +357,103 @@ test("formatDiskSize, badge helpers, and mute shortcut mappings work accurately"
   assert.equal(getMuteShortcutLabel("y"), "Y");
   assert.equal(getMuteShortcutLabel("l3"), "L3");
   assert.equal(getMuteShortcutLabel("none"), null);
+});
+
+test("AsyncLruCache clear prevents in-flight fetches from repopulating stale values", async () => {
+  const cache = new AsyncLruCache({
+    maxEntries: 10,
+    shouldCache: (v) => v.status === "ok" || v.status === "not_found",
+  });
+
+  let resolveFirst;
+  const firstPromise = cache.getOrFetch(
+    413150,
+    () =>
+      new Promise((resolve) => {
+        resolveFirst = resolve;
+      })
+  );
+
+  // Clearing while the request is still in flight invalidates its generation
+  cache.clear();
+  resolveFirst({ status: "not_found" });
+  const firstRes = await firstPromise;
+  assert.equal(firstRes.status, "not_found");
+  assert.equal(cache.size, 0);
+
+  // Subsequent fetch runs fresh and caches the new value
+  let calls = 0;
+  const secondRes = await cache.getOrFetch(413150, async () => {
+    calls += 1;
+    return { status: "ok", title: "Stardew Valley" };
+  });
+  assert.equal(calls, 1);
+  assert.equal(secondRes.status, "ok");
+  assert.equal(cache.size, 1);
+
+  const thirdRes = await cache.getOrFetch(413150, async () => {
+    calls += 1;
+    return { status: "ok", title: "Should not refetch" };
+  });
+  assert.equal(calls, 1);
+  assert.equal(thirdRes.title, "Stardew Valley");
+});
+
+test("AsyncLruCache expires achievement entries and retries null results sooner", async () => {
+  let nowMs = 1_000_000;
+  const cache = new AsyncLruCache({
+    maxEntries: 10,
+    now: () => nowMs,
+    getTtlMs: (val) => (val === null ? 15_000 : 120_000),
+  });
+
+  // Null lookup is cached briefly, then retried after 15s
+  let nullCalls = 0;
+  const firstNull = await cache.getOrFetch(620, async () => {
+    nullCalls += 1;
+    return null;
+  });
+  assert.equal(firstNull, null);
+  assert.equal(nullCalls, 1);
+
+  nowMs += 10_000;
+  await cache.getOrFetch(620, async () => {
+    nullCalls += 1;
+    return { achieved: 1, total: 50, percent: 2 };
+  });
+  assert.equal(nullCalls, 1);
+
+  nowMs += 5_000;
+  const recovered = await cache.getOrFetch(620, async () => {
+    nullCalls += 1;
+    return { achieved: 1, total: 50, percent: 2 };
+  });
+  assert.equal(nullCalls, 2);
+  assert.deepEqual(recovered, { achieved: 1, total: 50, percent: 2 });
+
+  // Valid progress is cached for 2 minutes, then refreshes after expiry
+  nowMs += 60_000;
+  const stillCached = await cache.getOrFetch(620, async () => {
+    nullCalls += 1;
+    return { achieved: 5, total: 50, percent: 10 };
+  });
+  assert.equal(nullCalls, 2);
+  assert.deepEqual(stillCached, { achieved: 1, total: 50, percent: 2 });
+
+  nowMs += 60_000;
+  const refreshed = await cache.getOrFetch(620, async () => {
+    nullCalls += 1;
+    return { achieved: 5, total: 50, percent: 10 };
+  });
+  assert.equal(nullCalls, 3);
+  assert.deepEqual(refreshed, { achieved: 5, total: 50, percent: 10 });
+
+  // Explicit per-app delete forces immediate refresh (e.g. after launching the game)
+  cache.delete(620);
+  const afterPlay = await cache.getOrFetch(620, async () => {
+    nullCalls += 1;
+    return { achieved: 6, total: 50, percent: 12 };
+  });
+  assert.equal(nullCalls, 4);
+  assert.deepEqual(afterPlay, { achieved: 6, total: 50, percent: 12 });
 });

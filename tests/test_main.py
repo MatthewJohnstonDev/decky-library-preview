@@ -2,6 +2,7 @@ import asyncio
 import logging
 import sys
 import tempfile
+import threading
 import types
 import unittest
 from pathlib import Path
@@ -313,6 +314,121 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             res = await self.plugin.get_game_preview(620)
             self.assertEqual(res["status"], "rate_limited")
             self.assertGreater(self.plugin._rate_limit_until, 0)
+
+    async def test_reviews_rate_limit_preserves_preview_and_uses_independent_cooldown(self) -> None:
+        reviews_calls = 0
+
+        def fake_fetch(url: str):
+            nonlocal reviews_calls
+            if "IStoreBrowseService" in url:
+                reviews_calls += 1
+                raise main.RateLimitError("HTTP 429 on reviews")
+            if "protondb" in url:
+                return {"tier": "gold"}
+            if "appids=413150" in url:
+                return {
+                    "413150": {
+                        "success": True,
+                        "data": {
+                            "name": "Stardew Valley",
+                            "short_description": "Farm life",
+                            "header_image": "https://cdn.example/stardew.jpg",
+                            "movies": [
+                                {
+                                    "name": "Trailer",
+                                    "highlight": True,
+                                    "mp4": {"480": "https://cdn.example/stardew_480.mp4"},
+                                }
+                            ],
+                        },
+                    }
+                }
+            if "appids=620" in url:
+                return {
+                    "620": {
+                        "success": True,
+                        "data": {
+                            "name": "Portal 2",
+                            "short_description": "Think with portals.",
+                            "header_image": "https://cdn.example/portal2.jpg",
+                        },
+                    }
+                }
+            raise AssertionError(f"Unexpected URL: {url}")
+
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=fake_fetch):
+            first = await self.plugin.get_game_preview(413150)
+            self.assertEqual(first["status"], "ok")
+            self.assertEqual(first["title"], "Stardew Valley")
+            self.assertEqual(first["headerImage"], "https://cdn.example/stardew.jpg")
+            self.assertIsNotNone(first["trailer"])
+            self.assertIsNone(first["reviewScoreDesc"])
+            self.assertEqual(first["protondbTier"], "gold")
+            self.assertEqual(self.plugin._rate_limit_until, 0.0)
+            self.assertGreater(self.plugin._reviews_rate_limit_until, 0.0)
+            self.assertEqual(reviews_calls, 1)
+
+            # Subsequent uncached app should still load details and skip the cooled-down reviews endpoint
+            second = await self.plugin.get_game_preview(620)
+            self.assertEqual(second["status"], "ok")
+            self.assertEqual(second["title"], "Portal 2")
+            self.assertEqual(reviews_calls, 1)
+
+    async def test_clear_cache_prevents_inflight_repopulation(self) -> None:
+        preview_started = threading.Event()
+        hltb_started = threading.Event()
+        release_fetches = threading.Event()
+
+        def blocking_preview_fetch(url: str):
+            if "appdetails" in url:
+                preview_started.set()
+                release_fetches.wait(timeout=5)
+                return {
+                    "413150": {
+                        "success": True,
+                        "data": {
+                            "name": "Stardew Valley",
+                            "short_description": "Farm life",
+                        },
+                    }
+                }
+            if "protondb" in url:
+                return {"tier": "platinum"}
+            return {"response": {"store_items": []}}
+
+        def blocking_hltb_fetch(_app_id: int, _name: str):
+            hltb_started.set()
+            release_fetches.wait(timeout=5)
+            return {
+                "status": "ok",
+                "gameName": "Stardew Valley",
+                "mainHours": 53.0,
+                "mainExtraHours": 97.0,
+                "completionistHours": 165.0,
+                "allStylesHours": 93.0,
+                "cached": False,
+            }
+
+        with (
+            patch.object(self.plugin, "_fetch_json_sync", side_effect=blocking_preview_fetch),
+            patch.object(self.plugin, "_query_hltb_sync", side_effect=blocking_hltb_fetch),
+        ):
+            preview_task = asyncio.create_task(self.plugin.get_game_preview(413150))
+            hltb_task = asyncio.create_task(
+                self.plugin.get_hltb_time(413150, "Stardew Valley")
+            )
+
+            await asyncio.to_thread(preview_started.wait, 5)
+            await asyncio.to_thread(hltb_started.wait, 5)
+
+            cleared = await self.plugin.clear_cache()
+            self.assertTrue(cleared)
+
+            release_fetches.set()
+            await asyncio.gather(preview_task, hltb_task)
+
+        stats = await self.plugin.get_cache_stats()
+        self.assertEqual(stats["entries"], 0)
 
     async def test_recommendations_fallback_and_schema_version_staleness(self) -> None:
         details_with_recs = {

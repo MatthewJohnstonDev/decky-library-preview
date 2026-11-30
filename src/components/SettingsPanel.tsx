@@ -113,7 +113,9 @@ export const SettingsPanel: React.FC = () => {
   const handleClearCache = async () => {
     setClearing(true);
     try {
+      previewController.clearMemoryCache();
       await clearPreviewCache();
+      previewController.clearMemoryCache();
       await refreshStats();
     } finally {
       setClearing(false);

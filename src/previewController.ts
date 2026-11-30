@@ -41,9 +41,12 @@ import {
   getActionShortcutButtonCode,
   getMuteShortcutButtonCode,
 } from "./utils/reviewHelpers";
+import { AsyncLruCache } from "./utils/memoryCache";
 import { getFocusNavController } from "@decky/ui";
 
 const MAX_MEMORY_CACHE = 80;
+const ACHIEVEMENT_CACHE_TTL_MS = 2 * 60 * 1000;
+const ACHIEVEMENT_NULL_RETRY_TTL_MS = 15 * 1000;
 const PORTAL_ROOT_ID = "decky-library-preview-root";
 
 export interface PreviewOverlayState {
@@ -107,12 +110,21 @@ class PreviewController {
   };
 
   private listeners: Set<OverlayListener> = new Set();
-  private memoryCache: Map<number, GamePreviewData> = new Map();
-  private hltbCache: Map<string, HltbData> = new Map();
-  private achievementCache: Map<number, AchievementProgress | null> = new Map();
-  private inflightPreview: Map<number, Promise<GamePreviewData>> = new Map();
-  private inflightHltb: Map<string, Promise<HltbData>> = new Map();
-  private inflightAchievements: Map<number, Promise<AchievementProgress | null>> = new Map();
+  private memoryCache = new AsyncLruCache<number, GamePreviewData>({
+    maxEntries: MAX_MEMORY_CACHE,
+    shouldCache: (result) =>
+      result.status === "ok" || result.status === "not_found",
+  });
+  private hltbCache = new AsyncLruCache<string, HltbData>({
+    maxEntries: MAX_MEMORY_CACHE,
+    shouldCache: (result) =>
+      result.status === "ok" || result.status === "not_found",
+  });
+  private achievementCache = new AsyncLruCache<number, AchievementProgress | null>({
+    maxEntries: MAX_MEMORY_CACHE,
+    getTtlMs: (result) =>
+      result === null ? ACHIEVEMENT_NULL_RETRY_TTL_MS : ACHIEVEMENT_CACHE_TTL_MS,
+  });
   private preloadedImages: Set<string> = new Set();
   private hoverTimerId: number | null = null;
   private stageTimerId: number | null = null;
@@ -351,107 +363,30 @@ class PreviewController {
     }
   }
 
+  clearMemoryCache(): void {
+    this.memoryCache.clear();
+    this.hltbCache.clear();
+    this.achievementCache.clear();
+    this.preloadedImages.clear();
+  }
+
   private fetchPreviewCached(appId: number): Promise<GamePreviewData> {
-    const cached = this.memoryCache.get(appId);
-    if (cached) {
-      this.memoryCache.delete(appId);
-      this.memoryCache.set(appId, cached);
-      return Promise.resolve(cached);
-    }
-
-    const existing = this.inflightPreview.get(appId);
-    if (existing) return existing;
-
-    const promise = fetchGamePreview(appId)
-      .then((result) => {
-        if (result.status === "ok" || result.status === "not_found") {
-          if (this.memoryCache.size >= MAX_MEMORY_CACHE) {
-            const oldestKey = this.memoryCache.keys().next().value;
-            if (oldestKey !== undefined) {
-              this.memoryCache.delete(oldestKey);
-            }
-          }
-          this.memoryCache.set(appId, result);
-        }
-        return result;
-      })
-      .finally(() => {
-        if (this.inflightPreview.get(appId) === promise) {
-          this.inflightPreview.delete(appId);
-        }
-      });
-
-    this.inflightPreview.set(appId, promise);
-    return promise;
+    return this.memoryCache.getOrFetch(appId, () => fetchGamePreview(appId));
   }
 
   private fetchHltbCached(appId: number, gameName: string): Promise<HltbData> {
     const cacheKey = `${appId}:${gameName.trim().toLowerCase()}`;
-    const cached = this.hltbCache.get(cacheKey);
-    if (cached) {
-      this.hltbCache.delete(cacheKey);
-      this.hltbCache.set(cacheKey, cached);
-      return Promise.resolve(cached);
-    }
-
-    const existing = this.inflightHltb.get(cacheKey);
-    if (existing) return existing;
-
-    const promise = fetchHltbTime(appId, gameName)
-      .then((result) => {
-        if (result.status === "ok" || result.status === "not_found") {
-          if (this.hltbCache.size >= MAX_MEMORY_CACHE) {
-            const oldestKey = this.hltbCache.keys().next().value;
-            if (oldestKey !== undefined) {
-              this.hltbCache.delete(oldestKey);
-            }
-          }
-          this.hltbCache.set(cacheKey, result);
-        }
-        return result;
-      })
-      .finally(() => {
-        if (this.inflightHltb.get(cacheKey) === promise) {
-          this.inflightHltb.delete(cacheKey);
-        }
-      });
-
-    this.inflightHltb.set(cacheKey, promise);
-    return promise;
+    return this.hltbCache.getOrFetch(cacheKey, () =>
+      fetchHltbTime(appId, gameName)
+    );
   }
 
   private fetchAchievementsCached(
     appId: number
   ): Promise<AchievementProgress | null> {
-    if (this.achievementCache.has(appId)) {
-      const cached = this.achievementCache.get(appId) ?? null;
-      this.achievementCache.delete(appId);
-      this.achievementCache.set(appId, cached);
-      return Promise.resolve(cached);
-    }
-
-    const existing = this.inflightAchievements.get(appId);
-    if (existing) return existing;
-
-    const promise = fetchAppAchievements(appId)
-      .then((result) => {
-        if (this.achievementCache.size >= MAX_MEMORY_CACHE) {
-          const oldestKey = this.achievementCache.keys().next().value;
-          if (oldestKey !== undefined) {
-            this.achievementCache.delete(oldestKey);
-          }
-        }
-        this.achievementCache.set(appId, result);
-        return result;
-      })
-      .finally(() => {
-        if (this.inflightAchievements.get(appId) === promise) {
-          this.inflightAchievements.delete(appId);
-        }
-      });
-
-    this.inflightAchievements.set(appId, promise);
-    return promise;
+    return this.achievementCache.getOrFetch(appId, () =>
+      fetchAppAchievements(appId)
+    );
   }
 
   private async loadAchievementsForApp(appId: number): Promise<void> {
@@ -571,8 +506,6 @@ class PreviewController {
 
     const cached = this.memoryCache.get(appId);
     if (cached) {
-      this.memoryCache.delete(appId);
-      this.memoryCache.set(appId, cached);
       this.setState({ activePreview: cached });
       if (cached.title) {
         diagnosticsStore.update({ lastTitle: cached.title });
@@ -1270,6 +1203,9 @@ class PreviewController {
     const appId = target.appId;
     this.dismissPreview("action-triggered");
     const action = launchOrInstallApp(appId, overview);
+    if (action === "play") {
+      this.achievementCache.delete(appId);
+    }
     diagnosticsStore.update({ lastState: `action:${action}` });
   }
 
