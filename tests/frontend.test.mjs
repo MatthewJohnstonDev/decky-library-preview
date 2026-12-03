@@ -26,9 +26,7 @@ import {
 import { AsyncLruCache } from "../src/utils/memoryCache.ts";
 import {
   clampMediaAspectRatio,
-  computeVideoFraming,
-  detectBlackBarsFromRgba,
-  mergeBlackBarSamples,
+  computeMediaAspectRatio,
 } from "../src/utils/videoFraming.ts";
 
 test("computePreviewPosition centers card within safe Steam Deck viewport", () => {
@@ -444,114 +442,18 @@ test("AsyncLruCache expires achievement entries and retries null results sooner"
   assert.deepEqual(afterPlay, { achieved: 6, total: 50, percent: 12 });
 });
 
-function makeTestRgbaFrame(width, height, { top = 0, bottom = 0, left = 0, right = 0, fill = [120, 140, 160] } = {}) {
-  const data = new Uint8ClampedArray(width * height * 4);
-  for (let y = 0; y < height; y += 1) {
-    for (let x = 0; x < width; x += 1) {
-      const idx = (y * width + x) * 4;
-      const inBar = y < top || y >= height - bottom || x < left || x >= width - right;
-      if (inBar) {
-        data[idx] = 8;
-        data[idx + 1] = 8;
-        data[idx + 2] = 8;
-        data[idx + 3] = 255;
-      } else {
-        data[idx] = fill[0];
-        data[idx + 1] = fill[1];
-        data[idx + 2] = fill[2];
-        data[idx + 3] = 255;
-      }
-    }
-  }
-  return data;
-}
-
-test("clampMediaAspectRatio clamps extreme video ratios into sensible card bounds", () => {
+test("clampMediaAspectRatio and computeMediaAspectRatio match trailer aspect ratios cleanly", () => {
   assert.equal(clampMediaAspectRatio(16 / 9), 16 / 9);
   assert.equal(clampMediaAspectRatio(4 / 3), 4 / 3);
-  assert.equal(clampMediaAspectRatio(2.35), 2.35);
-  assert.equal(clampMediaAspectRatio(9 / 16), 4 / 3);
-  assert.equal(clampMediaAspectRatio(3.5), 2.4);
+  assert.equal(clampMediaAspectRatio(1), 1);
+  assert.equal(clampMediaAspectRatio(2.39), 2.39);
+  assert.equal(clampMediaAspectRatio(9 / 16), 1);
+  assert.equal(clampMediaAspectRatio(3.5), 2.5);
   assert.equal(clampMediaAspectRatio(NaN), 16 / 9);
-});
 
-test("detectBlackBarsFromRgba detects symmetric letterbox, pillarbox, and windowbox bars while ignoring dark or asymmetric frames", () => {
-  // Full 16:9 content -> no bars
-  const clean = makeTestRgbaFrame(96, 54);
-  assert.deepEqual(detectBlackBarsFromRgba(clean, 96, 54), { x: 0, y: 0 });
-
-  // Symmetric 2.39:1 letterbox (7px top and bottom on 96x54)
-  const letterbox = makeTestRgbaFrame(96, 54, { top: 7, bottom: 7 });
-  const lb = detectBlackBarsFromRgba(letterbox, 96, 54);
-  assert.ok(lb !== null);
-  assert.equal(lb.x, 0);
-  assert.ok(lb.y > 0.12 && lb.y < 0.15);
-
-  // Symmetric 4:3 pillarbox (12px left and right on 96x54)
-  const pillarbox = makeTestRgbaFrame(96, 54, { left: 12, right: 12 });
-  const pb = detectBlackBarsFromRgba(pillarbox, 96, 54);
-  assert.ok(pb !== null);
-  assert.equal(pb.y, 0);
-  assert.ok(pb.x > 0.12 && pb.x < 0.15);
-
-  // Windowboxed (bars on all 4 sides)
-  const windowbox = makeTestRgbaFrame(96, 54, { top: 6, bottom: 6, left: 10, right: 10 });
-  const wb = detectBlackBarsFromRgba(windowbox, 96, 54);
-  assert.ok(wb !== null);
-  assert.ok(wb.x > 0.1 && wb.y > 0.1);
-
-  // Asymmetric dark top (e.g. night sky) should not be treated as letterbox
-  const asymmetric = makeTestRgbaFrame(96, 54, { top: 10, bottom: 0 });
-  assert.deepEqual(detectBlackBarsFromRgba(asymmetric, 96, 54), { x: 0, y: 0 });
-
-  // Pure black fade-in frame should return null so it is skipped
-  const allBlack = makeTestRgbaFrame(96, 54, { fill: [5, 5, 5] });
-  assert.equal(detectBlackBarsFromRgba(allBlack, 96, 54), null);
-});
-
-test("mergeBlackBarSamples takes conservative minimum across frames", () => {
-  assert.deepEqual(
-    mergeBlackBarSamples([
-      { x: 0.125, y: 0.13 },
-      { x: 0, y: 0.12 },
-    ]),
-    { x: 0, y: 0.12 }
-  );
-  assert.deepEqual(mergeBlackBarSamples([]), { x: 0, y: 0 });
-});
-
-test("computeVideoFraming adapts aspect ratio and scales only when needed for baked-in bars", () => {
-  // Native 4:3 trailer without baked-in bars -> adjusts container to 4:3 with scale 1
-  const native43 = computeVideoFraming({ videoWidth: 640, videoHeight: 480 });
-  assert.ok(Math.abs(native43.mediaAspectRatio - 4 / 3) < 0.001);
-  assert.equal(native43.videoScale, 1);
-
-  // 16:9 trailer with baked-in 4:3 pillarbox in auto mode -> container becomes 4:3, scale stays 1
-  const autoPillar = computeVideoFraming({
-    videoWidth: 1280,
-    videoHeight: 720,
-    containerAspectRatio: 4 / 3,
-    bars: { x: 0.125, y: 0 },
-  });
-  assert.ok(Math.abs(autoPillar.mediaAspectRatio - 4 / 3) < 0.001);
-  assert.equal(autoPillar.videoScale, 1);
-
-  // Same 16:9 trailer with baked-in 4:3 pillarbox in a fixed 16:9 container -> scales ~1.333x
-  const fixedPillar = computeVideoFraming({
-    videoWidth: 1280,
-    videoHeight: 720,
-    containerAspectRatio: 16 / 9,
-    bars: { x: 0.125, y: 0 },
-  });
-  assert.ok(Math.abs(fixedPillar.videoScale - 1 / 0.75) < 0.01);
-
-  // Windowboxed 16:9 trailer (10% bars on all sides) -> zooms 1.25x to remove all 4 bars
-  const windowboxed = computeVideoFraming({
-    videoWidth: 1280,
-    videoHeight: 720,
-    containerAspectRatio: 16 / 9,
-    bars: { x: 0.1, y: 0.1 },
-  });
-  assert.ok(Math.abs(windowboxed.mediaAspectRatio - 16 / 9) < 0.001);
-  assert.ok(Math.abs(windowboxed.videoScale - 1.25) < 0.01);
+  assert.ok(Math.abs(computeMediaAspectRatio(1280, 720) - 16 / 9) < 0.001);
+  assert.ok(Math.abs(computeMediaAspectRatio(640, 480) - 4 / 3) < 0.001);
+  assert.ok(Math.abs(computeMediaAspectRatio(1920, 800) - 2.4) < 0.001);
+  assert.equal(computeMediaAspectRatio(0, 0), 16 / 9);
+  assert.equal(computeMediaAspectRatio(16, 16), 16 / 9);
 });

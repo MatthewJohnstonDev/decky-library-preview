@@ -112,10 +112,9 @@ export const PREVIEW_STYLES = `
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
-  transform-origin: center center;
+  object-fit: contain;
   opacity: 0;
-  transition: opacity 280ms ease, transform 240ms ease;
+  transition: opacity 280ms ease;
   background: #0b0e14;
 }
 
