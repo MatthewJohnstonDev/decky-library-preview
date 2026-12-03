@@ -70,7 +70,7 @@ export const PREVIEW_STYLES = `
 .dlp-media {
   position: relative;
   width: 100%;
-  aspect-ratio: 16 / 9;
+  aspect-ratio: var(--dlp-media-aspect, 16 / 9);
   background: #0b0e14;
   overflow: hidden;
   flex: 0 1 auto;
@@ -112,10 +112,11 @@ export const PREVIEW_STYLES = `
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: contain;
+  object-fit: cover;
+  transform-origin: center center;
   opacity: 0;
-  transition: opacity 280ms ease;
-  background: #000;
+  transition: opacity 280ms ease, transform 240ms ease;
+  background: #0b0e14;
 }
 
 .dlp-video.dlp-video-ready {

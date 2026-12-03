@@ -1,7 +1,17 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import Hls from "hls.js";
 import { FaImages, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TrailerInfo, TrailerResolution } from "../types";
+import {
+  computeVideoFraming,
+  detectBlackBarsFromRgba,
+  mergeBlackBarSamples,
+  type BlackBarInsets,
+} from "../utils/videoFraming";
+
+const ZERO_BARS: BlackBarInsets = { x: 0, y: 0 };
+const BAR_SAMPLE_DELAYS_MS = [150, 650, 1500, 3000, 5000];
+const BAR_SAMPLE_WIDTH = 96;
 
 interface TrailerPlayerProps {
   trailer: TrailerInfo | null;
@@ -34,9 +44,15 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   maxResolution,
   onReadyStateChange,
 }) => {
+  const mediaRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const [isVideoReady, setIsVideoReady] = useState(false);
+  const [videoSize, setVideoSize] = useState<{ width: number; height: number } | null>(
+    null
+  );
+  const [detectedBars, setDetectedBars] = useState<BlackBarInsets>(ZERO_BARS);
+  const [containerAspect, setContainerAspect] = useState<number | null>(null);
   const [posterIndex, setPosterIndex] = useState(0);
   const [slideIndex, setSlideIndex] = useState(0);
 
@@ -81,9 +97,38 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     video.volume = Math.max(0, Math.min(1, volume));
   }, [muted, volume]);
 
+  // Measure actual rendered .dlp-media aspect ratio (adapts to manual height & max-height clamping)
+  useLayoutEffect(() => {
+    const el = mediaRef.current;
+    if (!el) return;
+
+    const measure = () => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) {
+        const nextAspect = rect.width / rect.height;
+        setContainerAspect((prev) =>
+          prev !== null && Math.abs(prev - nextAspect) < 0.01 ? prev : nextAspect
+        );
+      }
+    };
+
+    measure();
+
+    const ResizeObs =
+      el.ownerDocument?.defaultView?.ResizeObserver ??
+      (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
+    if (!ResizeObs) return;
+
+    const ro = new ResizeObs(() => measure());
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [hasPlayableTrailer, videoSize?.width, videoSize?.height, detectedBars.x, detectedBars.y]);
+
   useEffect(() => {
     const video = videoRef.current;
     setIsVideoReady(false);
+    setVideoSize(null);
+    setDetectedBars(ZERO_BARS);
 
     if (!video || !hasPlayableTrailer || !trailer) {
       onReadyStateChange?.("fallback");
@@ -94,6 +139,99 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     let cancelled = false;
     let canPlayFallbackTimer: number | null = null;
     let notifiedReady = false;
+    let samplingStarted = false;
+    const sampleTimers: number[] = [];
+    const validBarSamples: BlackBarInsets[] = [];
+    let sampleCanvas: HTMLCanvasElement | null = null;
+    let sampleCtx: CanvasRenderingContext2D | null = null;
+
+    const clearSampleTimers = () => {
+      while (sampleTimers.length > 0) {
+        const timerId = sampleTimers.pop();
+        if (timerId !== undefined) {
+          window.clearTimeout(timerId);
+        }
+      }
+    };
+
+    const syncVideoDimensions = () => {
+      if (cancelled) return;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (vw >= 32 && vh >= 32) {
+        setVideoSize((prev) =>
+          prev && prev.width === vw && prev.height === vh
+            ? prev
+            : { width: vw, height: vh }
+        );
+      }
+    };
+
+    const sampleFrameForBars = () => {
+      if (cancelled || video.readyState < 2) return;
+      const vw = video.videoWidth;
+      const vh = video.videoHeight;
+      if (vw < 32 || vh < 32) return;
+
+      const sampleW = BAR_SAMPLE_WIDTH;
+      const sampleH = Math.max(
+        24,
+        Math.min(BAR_SAMPLE_WIDTH, Math.round((sampleW * vh) / vw))
+      );
+
+      try {
+        if (!sampleCanvas) {
+          const doc = video.ownerDocument || document;
+          sampleCanvas = doc.createElement("canvas");
+          sampleCtx = sampleCanvas.getContext("2d", {
+            willReadFrequently: true,
+          });
+        }
+        if (!sampleCanvas || !sampleCtx) return;
+        if (sampleCanvas.width !== sampleW || sampleCanvas.height !== sampleH) {
+          sampleCanvas.width = sampleW;
+          sampleCanvas.height = sampleH;
+        }
+        sampleCtx.drawImage(video, 0, 0, sampleW, sampleH);
+        const imageData = sampleCtx.getImageData(0, 0, sampleW, sampleH);
+        const sample = detectBlackBarsFromRgba(imageData.data, sampleW, sampleH);
+        if (!sample) return;
+
+        validBarSamples.push(sample);
+        const merged = mergeBlackBarSamples(validBarSamples);
+
+        if (merged.x === 0 && merged.y === 0) {
+          clearSampleTimers();
+          setDetectedBars((prev) =>
+            prev.x === 0 && prev.y === 0 ? prev : ZERO_BARS
+          );
+          return;
+        }
+
+        if (validBarSamples.length >= 2) {
+          setDetectedBars((prev) =>
+            Math.abs(prev.x - merged.x) < 0.005 &&
+            Math.abs(prev.y - merged.y) < 0.005
+              ? prev
+              : merged
+          );
+        }
+      } catch {
+        // Canvas readback can fail on CORS-tainted direct streams; stop sampling gracefully
+        clearSampleTimers();
+      }
+    };
+
+    const scheduleBarSampling = () => {
+      if (cancelled || samplingStarted) return;
+      samplingStarted = true;
+      for (const delayMs of BAR_SAMPLE_DELAYS_MS) {
+        const timerId = window.setTimeout(() => {
+          sampleFrameForBars();
+        }, delayMs);
+        sampleTimers.push(timerId);
+      }
+    };
 
     const notifyReady = () => {
       if (cancelled || notifiedReady) return;
@@ -102,11 +240,16 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
         window.clearTimeout(canPlayFallbackTimer);
         canPlayFallbackTimer = null;
       }
+      syncVideoDimensions();
       setIsVideoReady(true);
       onReadyStateChange?.("ready");
+      scheduleBarSampling();
     };
 
     const cleanupPlayer = () => {
+      clearSampleTimers();
+      sampleCanvas = null;
+      sampleCtx = null;
       if (canPlayFallbackTimer !== null) {
         window.clearTimeout(canPlayFallbackTimer);
         canPlayFallbackTimer = null;
@@ -148,6 +291,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
     const handleCanPlay = () => {
       if (cancelled) return;
+      syncVideoDimensions();
       setIsVideoReady(true);
       if (canPlayFallbackTimer === null && !notifiedReady) {
         canPlayFallbackTimer = window.setTimeout(() => {
@@ -159,10 +303,15 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
     const handleVideoError = () => {
       if (cancelled) return;
+      clearSampleTimers();
       setIsVideoReady(false);
+      setVideoSize(null);
+      setDetectedBars(ZERO_BARS);
       onReadyStateChange?.("fallback");
     };
 
+    video.addEventListener("loadedmetadata", syncVideoDimensions);
+    video.addEventListener("resize", syncVideoDimensions);
     video.addEventListener("playing", handlePlaying);
     video.addEventListener("canplay", handleCanPlay);
     video.addEventListener("error", handleVideoError);
@@ -206,7 +355,10 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
         } else {
           hls.destroy();
           hlsRef.current = null;
+          clearSampleTimers();
           setIsVideoReady(false);
+          setVideoSize(null);
+          setDetectedBars(ZERO_BARS);
           onReadyStateChange?.("fallback");
         }
       });
@@ -226,6 +378,8 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
     return () => {
       cancelled = true;
+      video.removeEventListener("loadedmetadata", syncVideoDimensions);
+      video.removeEventListener("resize", syncVideoDimensions);
       video.removeEventListener("playing", handlePlaying);
       video.removeEventListener("canplay", handleCanPlay);
       video.removeEventListener("error", handleVideoError);
@@ -239,8 +393,28 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     maxResolution,
   ]);
 
+  const framing =
+    hasPlayableTrailer && videoSize
+      ? computeVideoFraming({
+          videoWidth: videoSize.width,
+          videoHeight: videoSize.height,
+          containerAspectRatio: containerAspect,
+          bars: detectedBars,
+        })
+      : null;
+
   return (
-    <div className="dlp-media">
+    <div
+      ref={mediaRef}
+      className="dlp-media"
+      style={
+        framing
+          ? ({
+              "--dlp-media-aspect": String(framing.mediaAspectRatio),
+            } as React.CSSProperties)
+          : undefined
+      }
+    >
       {activePosterUrl ? (
         <img
           className="dlp-poster"
@@ -262,6 +436,11 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
         <video
           ref={videoRef}
           className={`dlp-video ${isVideoReady ? "dlp-video-ready" : ""}`}
+          style={
+            framing && framing.videoScale > 1.005
+              ? { transform: `scale(${framing.videoScale})` }
+              : undefined
+          }
           playsInline
           autoPlay
           loop
