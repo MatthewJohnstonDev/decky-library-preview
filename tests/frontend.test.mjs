@@ -40,10 +40,14 @@ import {
   computeMediaAspectRatio,
 } from "../src/utils/videoFraming.ts";
 import {
+  SPLIT_HEADER_ATTR,
   SPLIT_HOST_ATTR,
   buildSplitActiveCss,
   classifySplitHostMode,
+  computeFooterHintsSlot,
+  resolveSplitHeaderElement,
   resolveSplitHostElement,
+  resolveSteamChromeMetrics,
 } from "../src/utils/splitHostCore.ts";
 
 test("computePreviewPosition centers card within safe Steam Deck viewport", () => {
@@ -638,6 +642,9 @@ test("buildSplitActiveCss never shifts relative containers off-screen with right
   assert.ok(absBlockMatch);
   assert.ok(absBlockMatch[1].includes("left: 0 !important;"));
   assert.ok(absBlockMatch[1].includes("right: auto !important;"));
+
+  // Top Header bar gets a single unified background across full viewport width
+  assert.ok(css.includes(`[${SPLIT_HEADER_ATTR}="1"]`));
 });
 
 test("resolveSplitHostElement targets single safe container and prefers innermost scrollable fallback", () => {
@@ -788,4 +795,200 @@ test("resolveSplitHostElement targets single safe container and prefers innermos
   );
   assert.equal(stillSelected, shrunkHost);
   assert.equal(classifySplitHostMode(shrunkHost, spDoc), "abs");
+});
+
+test("resolveSteamChromeMetrics unifies top Header and finds empty bottom BasicFooter slot", () => {
+  const makeNode = ({
+    id = "",
+    tagName = "DIV",
+    className = "",
+    textContent = "",
+    rect = { left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0 },
+    children = [],
+    parentElement = null,
+  }) => {
+    const fullRect = {
+      ...rect,
+      right: rect.right ?? rect.left + rect.width,
+      bottom: rect.bottom ?? rect.top + rect.height,
+    };
+    const node = {
+      id,
+      tagName,
+      className,
+      textContent,
+      children,
+      parentElement,
+      getBoundingClientRect: () => fullRect,
+      contains: (target) => {
+        let cur = target;
+        while (cur) {
+          if (cur === node) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      querySelector: (selector) => {
+        const cls = selector.startsWith(".") ? selector.slice(1) : "";
+        const queue = [...children];
+        while (queue.length > 0) {
+          const cur = queue.shift();
+          if (cls && cur.className.split(/\s+/).includes(cls)) {
+            return cur;
+          }
+          queue.push(...cur.children);
+        }
+        return null;
+      },
+    };
+    for (const c of children) {
+      c.parentElement = node;
+    }
+    return node;
+  };
+
+  const portalRoot = makeNode({
+    id: "decky-library-preview-root",
+    rect: { left: 0, top: 0, width: 1280, height: 800 },
+  });
+  const body = makeNode({ id: "body", rect: { left: 0, top: 0, width: 1280, height: 800 } });
+  portalRoot.parentElement = body;
+
+  // Top Header (40px tall) wrapping left Search box and right Status icons
+  const searchBox = makeNode({
+    className: "SearchAndTitleContainer_xyz",
+    textContent: "Search",
+    rect: { left: 16, top: 0, width: 320, height: 40 },
+  });
+  const statusIcons = makeNode({
+    className: "StatusIcons",
+    textContent: "19:01 85%",
+    rect: { left: 1080, top: 0, width: 184, height: 40 },
+  });
+  const headerBar = makeNode({
+    className: "HeaderBar_xyz",
+    rect: { left: 0, top: 0, width: 1280, height: 40 },
+    children: [searchBox, statusIcons],
+    parentElement: body,
+  });
+
+  // Bottom BasicFooter (40px tall) with explicit empty Spacer between STEAM MENU and FooterLegend
+  const steamMenuBtn = makeNode({
+    className: "SteamMenuBtn",
+    textContent: "STEAM MENU",
+    rect: { left: 16, top: 760, width: 132, height: 40 },
+  });
+  const spacer = makeNode({
+    className: "Spacer_abc",
+    textContent: "",
+    rect: { left: 156, top: 760, width: 584, height: 40 },
+  });
+  const legendBtnA = makeNode({
+    className: "LegendItem",
+    textContent: "A Select",
+    rect: { left: 760, top: 760, width: 110, height: 40 },
+  });
+  const legendBtnB = makeNode({
+    className: "LegendItem",
+    textContent: "B Back",
+    rect: { left: 886, top: 760, width: 100, height: 40 },
+  });
+  const footerLegend = makeNode({
+    className: "FooterLegend_abc",
+    rect: { left: 740, top: 760, width: 360, height: 40 },
+    children: [legendBtnA, legendBtnB],
+  });
+  const qamBtn = makeNode({
+    className: "QuickAccessBtn",
+    textContent: "QUICK ACCESS",
+    rect: { left: 1110, top: 760, width: 154, height: 40 },
+  });
+  const basicFooter = makeNode({
+    className: "BasicFooter_abc",
+    rect: { left: 0, top: 760, width: 1280, height: 40 },
+    children: [steamMenuBtn, spacer, footerLegend, qamBtn],
+    parentElement: body,
+  });
+  const qamFooter = makeNode({
+    className: "BasicFooter_abc QuickAccessFooter_abc",
+    rect: { left: 880, top: 760, width: 400, height: 40 },
+    parentElement: body,
+  });
+
+  const spDoc = {
+    body,
+    documentElement: makeNode({ id: "html" }),
+    getElementById: (id) => (id === "decky-library-preview-root" ? portalRoot : null),
+    querySelector: (sel) => (sel === ".SearchAndTitleContainer_xyz" ? searchBox : null),
+    querySelectorAll: (sel) => {
+      if (sel === ".BasicFooter_abc") return [qamFooter, basicFooter];
+      return [];
+    },
+  };
+
+  assert.equal(
+    resolveSplitHeaderElement(
+      spDoc,
+      ["SearchAndTitleContainer_xyz"],
+      1280,
+      "decky-library-preview-root"
+    ),
+    headerBar
+  );
+
+  const metrics = resolveSteamChromeMetrics(
+    spDoc,
+    {
+      headerAnchorClasses: ["SearchAndTitleContainer_xyz"],
+      footerClasses: ["BasicFooter_abc"],
+      quickAccessFooterClasses: ["QuickAccessFooter_abc"],
+      footerSpacerClasses: ["Spacer_abc"],
+      footerLegendClasses: ["FooterLegend_abc"],
+    },
+    1280,
+    800,
+    "decky-library-preview-root"
+  );
+
+  assert.equal(metrics.headerEl, headerBar);
+  assert.equal(metrics.headerHeight, 40);
+  assert.equal(metrics.footerHeight, 40);
+  assert.deepEqual(metrics.footerHintsSlot, {
+    left: 164,
+    top: 760,
+    width: 568,
+    height: 40,
+  });
+
+  // Also test flex-grow FooterLegend WITHOUT a Spacer element (gap computed from leaf items)
+  const flexLegend = makeNode({
+    className: "FooterLegend_abc",
+    rect: { left: 156, top: 760, width: 950, height: 40 },
+    children: [
+      makeNode({
+        className: "LegendItem",
+        textContent: "A Select",
+        rect: { left: 790, top: 760, width: 120, height: 40 },
+      }),
+      makeNode({
+        className: "LegendItem",
+        textContent: "B Back",
+        rect: { left: 930, top: 760, width: 120, height: 40 },
+      }),
+    ],
+  });
+  const footerNoSpacer = makeNode({
+    className: "BasicFooter_abc",
+    rect: { left: 0, top: 760, width: 1280, height: 40 },
+    children: [steamMenuBtn, flexLegend, qamBtn],
+  });
+  const flexSlot = computeFooterHintsSlot(
+    footerNoSpacer,
+    ["Spacer_abc"],
+    ["FooterLegend_abc"]
+  );
+  assert.ok(flexSlot !== null);
+  assert.equal(flexSlot.top, 760);
+  assert.equal(flexSlot.height, 40);
+  assert.ok(flexSlot.left >= 150 && flexSlot.left + flexSlot.width <= 790);
 });

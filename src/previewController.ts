@@ -34,10 +34,15 @@ import {
   classifySplitHostMode,
   describeSplitHost,
   resolveSplitHostElement,
+  resolveSteamChromeClasses,
+  resolveSteamChromeMetrics,
   resolveSteamSplitClasses,
   SPLIT_ACTIVE_CLASS,
+  SPLIT_HEADER_ATTR,
   SPLIT_HOST_ATTR,
   SPLIT_WIDTH_CSS_VAR,
+  type FooterHintsSlot,
+  type SteamChromeClasses,
 } from "./utils/splitHost";
 import {
   closeSideMenusSafe,
@@ -79,6 +84,9 @@ export interface PreviewOverlayState {
   activeTrailerMuted: boolean | null;
   activeMediaCycleIndex: number;
   activeDockSide: DockSide | null;
+  chromeHeaderHeight: number;
+  chromeFooterHeight: number;
+  footerHintsSlot: FooterHintsSlot | null;
   viewport: ViewportSize;
   settings: PluginSettings;
 }
@@ -129,6 +137,9 @@ class PreviewController {
     activeTrailerMuted: null,
     activeMediaCycleIndex: 0,
     activeDockSide: null,
+    chromeHeaderHeight: 48,
+    chromeFooterHeight: 48,
+    footerHintsSlot: null,
     viewport: { width: 1280, height: 800 },
     settings: { ...DEFAULT_SETTINGS },
   };
@@ -171,7 +182,15 @@ class PreviewController {
   private fallbackUnmount: (() => void) | null = null;
   private mountFallbackFn: FallbackMountFn | null = null;
   private steamSplitClasses: string[] = [];
+  private steamChromeClasses: SteamChromeClasses = {
+    headerAnchorClasses: [],
+    footerClasses: [],
+    quickAccessFooterClasses: [],
+    footerSpacerClasses: [],
+    footerLegendClasses: [],
+  };
   private splitHostEl: HTMLElement | null = null;
+  private splitHeaderEl: HTMLElement | null = null;
   private splitWasActive = false;
 
   getState(): PreviewOverlayState {
@@ -209,16 +228,37 @@ class PreviewController {
     }
   }
 
+  private clearSplitHeader(): void {
+    if (this.splitHeaderEl) {
+      try {
+        this.splitHeaderEl.removeAttribute(SPLIT_HEADER_ATTR);
+      } catch {
+        // Ignore detached node
+      }
+      this.splitHeaderEl = null;
+    }
+  }
+
   private syncSplitLayout(): void {
     const spWin = this.spWin;
     const spDoc = spWin?.document;
     const docEl = spDoc?.documentElement;
     if (!spWin || !spDoc || !docEl) {
       this.clearSplitHost();
+      this.clearSplitHeader();
       this.splitWasActive = false;
+      this.state = {
+        ...this.state,
+        chromeHeaderHeight: 48,
+        chromeFooterHeight: 48,
+        footerHintsSlot: null,
+      };
       diagnosticsStore.update({ splitHost: "none" });
       return;
     }
+
+    const vw = spWin.innerWidth || this.state.viewport.width || 1280;
+    const vh = spWin.innerHeight || this.state.viewport.height || 800;
 
     const shouldBeSplit = Boolean(
       this.started &&
@@ -228,8 +268,42 @@ class PreviewController {
         this.state.activeRevealed
     );
 
+    const needsChromeMetrics = Boolean(
+      this.started &&
+        this.state.settings.enabled &&
+        (shouldBeSplit ||
+          (this.state.activeTarget !== null &&
+            isSplitPosition(this.state.settings.cardPosition)) ||
+          this.state.focusedPrompt !== null)
+    );
+
+    const chromeMetrics = needsChromeMetrics
+      ? resolveSteamChromeMetrics(
+          spDoc,
+          this.steamChromeClasses,
+          vw,
+          vh,
+          PORTAL_ROOT_ID
+        )
+      : null;
+
+    if (chromeMetrics) {
+      this.state = {
+        ...this.state,
+        chromeHeaderHeight: chromeMetrics.headerHeight,
+        chromeFooterHeight: chromeMetrics.footerHeight,
+        footerHintsSlot: chromeMetrics.footerHintsSlot,
+      };
+    } else if (this.state.footerHintsSlot !== null) {
+      this.state = {
+        ...this.state,
+        footerHintsSlot: null,
+      };
+    }
+
     if (!shouldBeSplit) {
       this.clearSplitHost();
+      this.clearSplitHeader();
       if (this.splitWasActive) {
         docEl.classList.remove(SPLIT_ACTIVE_CLASS);
         docEl.style.removeProperty(SPLIT_WIDTH_CSS_VAR);
@@ -239,7 +313,6 @@ class PreviewController {
       return;
     }
 
-    const vw = spWin.innerWidth || this.state.viewport.width || 1280;
     const clampedWidth = Math.min(
       Math.max(340, this.state.settings.splitWidth || 460),
       Math.max(340, Math.round(vw * 0.5))
@@ -278,6 +351,16 @@ class PreviewController {
     } else if (this.splitHostEl) {
       const existingAttr = this.splitHostEl.getAttribute(SPLIT_HOST_ATTR);
       hostMode = existingAttr === "abs" ? "abs" : "flow";
+    }
+
+    // Unify Steam's top Header bar background across full viewport width
+    const nextHeader = chromeMetrics?.headerEl ?? null;
+    if (nextHeader !== this.splitHeaderEl) {
+      this.clearSplitHeader();
+      if (nextHeader) {
+        nextHeader.setAttribute(SPLIT_HEADER_ATTR, "1");
+        this.splitHeaderEl = nextHeader;
+      }
     }
 
     docEl.style.setProperty(SPLIT_WIDTH_CSS_VAR, `${clampedWidth}px`);
@@ -764,6 +847,7 @@ class PreviewController {
     });
 
     this.steamSplitClasses = resolveSteamSplitClasses();
+    this.steamChromeClasses = resolveSteamChromeClasses();
     const compiledStyles = buildPreviewStyles(buildSplitActiveCss());
 
     let styleEl = spDoc.getElementById(
@@ -1619,6 +1703,7 @@ class PreviewController {
       spWin.removeEventListener("blur", handleBlurDismiss);
       spWin.removeEventListener("resize", updateViewport);
       this.clearSplitHost();
+      this.clearSplitHeader();
       spDoc.documentElement?.classList.remove(SPLIT_ACTIVE_CLASS);
       spDoc.documentElement?.style.removeProperty(SPLIT_WIDTH_CSS_VAR);
       this.splitWasActive = false;

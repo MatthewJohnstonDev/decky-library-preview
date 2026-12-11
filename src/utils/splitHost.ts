@@ -1,20 +1,29 @@
 import {
+  footerClasses,
   gamepadLibraryClasses,
   gamepadTabbedPageClasses,
+  searchBarClasses,
 } from "@decky/ui";
-import { sanitizeClassTokens } from "./splitHostCore";
+import { sanitizeClassTokens, type SteamChromeClasses } from "./splitHostCore";
 
 export {
   SPLIT_ACTIVE_CLASS,
+  SPLIT_HEADER_ATTR,
   SPLIT_HOST_ATTR,
   SPLIT_WIDTH_CSS_VAR,
   buildSplitActiveCss,
   classifySplitHostMode,
+  computeFooterHintsSlot,
   describeSplitHost,
   escapeCssClassToken,
+  resolveSplitHeaderElement,
   resolveSplitHostElement,
+  resolveSteamChromeMetrics,
   sanitizeClassTokens,
+  type FooterHintsSlot,
   type SplitHostMode,
+  type SteamChromeClasses,
+  type SteamChromeMetrics,
 } from "./splitHostCore";
 
 /**
@@ -42,4 +51,37 @@ export function resolveSteamSplitClasses(): string[] {
   }
 
   return sanitizeClassTokens(raw);
+}
+
+/**
+ * Resolve Steam Gaming Mode's Header and Footer class names for seamless chrome alignment
+ * and bottom-bar controller shortcut placement.
+ */
+export function resolveSteamChromeClasses(): SteamChromeClasses {
+  const safeGet = (fn: () => unknown): unknown => {
+    try {
+      return fn();
+    } catch {
+      return undefined;
+    }
+  };
+
+  return {
+    headerAnchorClasses: sanitizeClassTokens([
+      safeGet(() => searchBarClasses?.SearchAndTitleContainer),
+      safeGet(() => searchBarClasses?.SearchBox),
+    ]),
+    footerClasses: sanitizeClassTokens([
+      safeGet(() => footerClasses?.BasicFooter),
+    ]),
+    quickAccessFooterClasses: sanitizeClassTokens([
+      safeGet(() => footerClasses?.QuickAccessFooter),
+    ]),
+    footerSpacerClasses: sanitizeClassTokens([
+      safeGet(() => footerClasses?.Spacer),
+    ]),
+    footerLegendClasses: sanitizeClassTokens([
+      safeGet(() => footerClasses?.FooterLegend),
+    ]),
+  };
 }

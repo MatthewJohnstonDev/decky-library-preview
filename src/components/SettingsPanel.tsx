@@ -180,8 +180,8 @@ export const SettingsPanel: React.FC = () => {
           settings.toggleShortcut !== "none" && (
             <PanelSectionRow>
               <ToggleField
-                label="Show Subtle Preview Prompt"
-                description="Display a compact shortcut hint above the footer when a game is focused."
+                label="Show Preview Prompt in Footer"
+                description="Show the preview shortcut in Steam's bottom bar when a game is focused."
                 checked={settings.showTriggerPrompt}
                 onChange={(showTriggerPrompt) => update({ showTriggerPrompt })}
               />
@@ -328,7 +328,7 @@ export const SettingsPanel: React.FC = () => {
             layout="below"
             value={settings.descriptionLines}
             min={0}
-            max={6}
+            max={8}
             step={1}
             showValue
             onChange={(descriptionLines) => update({ descriptionLines })}
@@ -381,7 +381,7 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Show Controller Hints"
-            description="Display compact button prompts along the bottom of the preview."
+            description="Show Mute, Next Media, and Close shortcuts in Steam's bottom bar (or card footer)."
             checked={settings.showControlHints}
             onChange={(showControlHints) => update({ showControlHints })}
           />

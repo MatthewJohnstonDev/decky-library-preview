@@ -25,6 +25,7 @@ import {
   getShortcutLabel,
 } from "../utils/reviewHelpers";
 import { TrailerPlayer } from "./TrailerPlayer";
+import type { FooterHintsSlot } from "../utils/splitHost";
 
 interface PreviewCardProps {
   target: CardTarget;
@@ -38,6 +39,9 @@ interface PreviewCardProps {
   trailerMutedOverride?: boolean | null;
   mediaCycleIndex?: number;
   previousDockSide?: DockSide | null;
+  chromeHeaderHeight?: number;
+  chromeFooterHeight?: number;
+  footerHintsSlot?: FooterHintsSlot | null;
   settings: PluginSettings;
   onRevealedChange?: (revealed: boolean) => void;
   onDockSideChange?: (side: DockSide | null) => void;
@@ -55,6 +59,9 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   trailerMutedOverride,
   mediaCycleIndex = 0,
   previousDockSide,
+  chromeHeaderHeight,
+  chromeFooterHeight,
+  footerHintsSlot,
   settings,
   onRevealedChange,
   onDockSideChange,
@@ -133,6 +140,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     previousDockSide,
     descriptionLines: settings.descriptionLines,
     estimatedHeight: measuredHeight ?? undefined,
+    ...(isSplit && chromeHeaderHeight ? { topSafeMargin: chromeHeaderHeight } : {}),
+    ...(isSplit && chromeFooterHeight ? { bottomSafeMargin: chromeFooterHeight } : {}),
   });
 
   useEffect(() => {
@@ -362,10 +371,64 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       ? [preview?.developers?.[0], preview?.releaseYear].filter(Boolean).join(" · ")
       : null;
 
+  // In Split-Screen mode, move controller shortcuts into Steam's bottom bar when space is available
+  // (freeing vertical space inside the inspector for game details).
+  const renderHintsInFooterBar = Boolean(
+    isSplit && isRevealed && settings.showControlHints && footerHintsSlot
+  );
+
+  // Give split-screen descriptions extra breathing room (up to 8 lines) unless the user
+  // deliberately chose a tight clamp (1-4 lines) or turned descriptions off (0).
+  const effectiveDescriptionLines =
+    isSplit && settings.descriptionLines >= 5
+      ? Math.max(settings.descriptionLines, 8)
+      : settings.descriptionLines;
+
+  const hasFooterBarHints = Boolean(
+    (settings.autoPlayTrailer && hasTrailerCandidate && muteShortcutLabel) ||
+      (hasMultipleMediaModes && mediaCycleShortcutLabel) ||
+      toggleShortcutLabel
+  );
+
   return (
     <>
       {settings.dimBackground && !isSplit && isRevealed && (
         <div className="dlp-backdrop" aria-hidden="true" />
+      )}
+      {renderHintsInFooterBar && footerHintsSlot && hasFooterBarHints && (
+        <div
+          className="dlp-footer-bar-hints"
+          aria-hidden="true"
+          style={{
+            left: `${footerHintsSlot.left}px`,
+            top: `${footerHintsSlot.top}px`,
+            width: `${footerHintsSlot.width}px`,
+            height: `${footerHintsSlot.height}px`,
+          }}
+        >
+          {settings.autoPlayTrailer &&
+            hasTrailerCandidate &&
+            muteShortcutLabel && (
+              <span className="dlp-footer-bar-item">
+                <span className="dlp-footer-bar-key">{muteShortcutLabel}</span>
+                <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
+              </span>
+            )}
+          {hasMultipleMediaModes && mediaCycleShortcutLabel && (
+            <span className="dlp-footer-bar-item">
+              <span className="dlp-footer-bar-key">
+                {mediaCycleShortcutLabel}
+              </span>
+              <span>Next Media</span>
+            </span>
+          )}
+          {toggleShortcutLabel && (
+            <span className="dlp-footer-bar-item">
+              <span className="dlp-footer-bar-key">{toggleShortcutLabel}</span>
+              <span>Close Preview</span>
+            </span>
+          )}
+        </div>
       )}
       <div
         ref={cardRef}
@@ -446,7 +509,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
               ) : (
                 <p
                   className="dlp-description"
-                  style={{ WebkitLineClamp: settings.descriptionLines }}
+                  style={{ WebkitLineClamp: effectiveDescriptionLines }}
                 >
                   {preview?.shortDescription || fallbackNotice}
                 </p>
@@ -479,7 +542,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                 </div>
               )}
 
-            {settings.showControlHints && (
+            {settings.showControlHints && !renderHintsInFooterBar && (
               <div className="dlp-hints-bar">
                 <span className="dlp-hint-item">
                   <span className="dlp-badge-key">A</span>

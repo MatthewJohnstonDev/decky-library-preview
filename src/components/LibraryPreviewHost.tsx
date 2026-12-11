@@ -71,6 +71,9 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
           trailerMutedOverride={state.activeTrailerMuted}
           mediaCycleIndex={state.activeMediaCycleIndex}
           previousDockSide={state.activeDockSide}
+          chromeHeaderHeight={state.chromeHeaderHeight}
+          chromeFooterHeight={state.chromeFooterHeight}
+          footerHintsSlot={state.footerHintsSlot}
           settings={state.settings}
           onRevealedChange={(rev) => {
             if (state.activeTarget) {
@@ -92,6 +95,26 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
     state.settings.triggerMode !== "auto" &&
     toggleLabel
   ) {
+    if (state.footerHintsSlot) {
+      return (
+        <div
+          className="dlp-footer-bar-hints"
+          aria-hidden="true"
+          style={{
+            left: `${state.footerHintsSlot.left}px`,
+            top: `${state.footerHintsSlot.top}px`,
+            width: `${state.footerHintsSlot.width}px`,
+            height: `${state.footerHintsSlot.height}px`,
+          }}
+        >
+          <span className="dlp-footer-bar-item">
+            <span className="dlp-footer-bar-key">{toggleLabel}</span>
+            <span>Preview</span>
+          </span>
+        </div>
+      );
+    }
+
     return (
       <div className="dlp-prompt-pill" aria-hidden="true">
         <span className="dlp-badge-key">{toggleLabel}</span>
