@@ -171,15 +171,10 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-card-split .dlp-media {
-  width: calc(100% - 72px);
-  max-width: 344px;
-  margin: 14px auto 0;
+  width: 100%;
   aspect-ratio: 16 / 9;
   flex: 0 0 auto;
-  min-height: 132px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 8px 22px rgba(0, 0, 0, 0.45);
+  min-height: 150px;
 }
 
 .dlp-card-fixed-height .dlp-media {
@@ -276,23 +271,25 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-card-split .dlp-body {
-  padding: 16px 20px 18px;
-  justify-content: space-between;
+  padding: 15px 18px 16px;
+  justify-content: flex-start;
   gap: 12px;
 }
 
 .dlp-card-split .dlp-body-top {
-  gap: 11px;
+  flex: 1 1 auto;
+  min-height: 0;
+  gap: 10px;
 }
 
 .dlp-card-split .dlp-title {
-  font-size: 20px;
+  font-size: 19px;
   line-height: 1.22;
   -webkit-line-clamp: 2;
 }
 
 .dlp-subtitle {
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 500;
   color: #8b9bb0;
   margin-top: -4px;
@@ -302,14 +299,79 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-card-split .dlp-stat-strip {
-  font-size: 12.5px;
-  gap: 6px 8px;
+  font-size: 12px;
+  gap: 5px 7px;
 }
 
-.dlp-card-split .dlp-description {
-  font-size: 13.5px;
-  line-height: 1.56;
+.dlp-desc-scroll-viewport {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  position: relative;
+}
+
+.dlp-desc-mask-top {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    #000 0%,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+.dlp-desc-mask-mid {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 14px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 14px,
+    #000 calc(100% - 22px),
+    transparent 100%
+  );
+}
+
+.dlp-desc-mask-bottom {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 14px,
+    #000 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    #000 14px,
+    #000 100%
+  );
+}
+
+.dlp-card-split .dlp-description-split {
+  display: block;
+  -webkit-line-clamp: unset;
+  -webkit-box-orient: initial;
+  overflow: visible;
+  font-size: 13px;
+  line-height: 1.54;
   color: #d2dce6;
+  padding-bottom: 4px;
+  will-change: transform, opacity;
+}
+
+.dlp-card-split .dlp-footer-stack {
+  flex: 0 0 auto;
+  margin-top: 0;
 }
 
 .dlp-card-split .dlp-hints-bar {

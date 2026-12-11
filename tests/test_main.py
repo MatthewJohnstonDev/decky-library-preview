@@ -182,7 +182,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
     async def test_settings_persistence_and_clamping(self) -> None:
         defaults = await self.plugin.get_settings()
         self.assertTrue(defaults["enabled"])
-        self.assertEqual(defaults["settingsVersion"], 3)
+        self.assertEqual(defaults["settingsVersion"], 4)
         self.assertEqual(defaults["triggerMode"], "manual")
         self.assertEqual(defaults["toggleShortcut"], "r3")
         self.assertEqual(defaults["mediaCycleShortcut"], "l3")
@@ -193,7 +193,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(defaults["showControlHints"])
         self.assertTrue(defaults["showOnWishlist"])
         self.assertEqual(defaults["cardPosition"], "split_right")
-        self.assertEqual(defaults["splitWidth"], 460)
+        self.assertEqual(defaults["splitWidth"], 380)
         self.assertEqual(defaults["dockWidth"], 840)
         self.assertEqual(defaults["descriptionLines"], 5)
         self.assertEqual(defaults["hoverDelayMs"], 1200)
@@ -241,7 +241,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(saved["showControlHints"])
         self.assertFalse(saved["showOnWishlist"])
         self.assertEqual(saved["hoverDelayMs"], 5000)
-        self.assertEqual(saved["splitWidth"], 620)
+        self.assertEqual(saved["splitWidth"], 560)
         self.assertEqual(saved["dockWidth"], 1160)
         self.assertEqual(saved["cardWidth"], 280)
         self.assertEqual(saved["cardHeightMode"], "manual")
@@ -267,7 +267,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(wide["triggerMode"], "manual")
         self.assertEqual(wide["toggleShortcut"], "r3")
         self.assertEqual(wide["mediaCycleShortcut"], "l3")
-        self.assertEqual(wide["splitWidth"], 340)
+        self.assertEqual(wide["splitWidth"], 280)
         self.assertEqual(wide["dockWidth"], 560)
         self.assertEqual(wide["cardWidth"], 880)
         self.assertEqual(wide["cardHeightMode"], "auto")
@@ -282,7 +282,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reloaded["hoverDelayMs"], 5000)
             self.assertEqual(reloaded["maxResolution"], 720)
             self.assertEqual(reloaded["cardWidth"], 880)
-            self.assertEqual(reloaded["splitWidth"], 340)
+            self.assertEqual(reloaded["splitWidth"], 280)
             self.assertEqual(reloaded["dockWidth"], 560)
             self.assertTrue(reloaded["dimBackground"])
             self.assertTrue(reloaded["showGenres"])
@@ -299,14 +299,15 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         await migrated_plugin._main()
         try:
             s = await migrated_plugin.get_settings()
-            self.assertEqual(s["settingsVersion"], 3)
+            self.assertEqual(s["settingsVersion"], 4)
             self.assertEqual(s["cardPosition"], "split_right")
+            self.assertEqual(s["splitWidth"], 380)
             self.assertEqual(s["triggerMode"], "manual")
             self.assertFalse(s["waitForTrailerReady"])
             self.assertEqual(s["hoverDelayMs"], 1200)
             self.assertEqual(s["descriptionLines"], 5)
 
-            # Once on v3, explicitly choosing over_card again is preserved across restarts
+            # Once on v4, explicitly choosing over_card again is preserved across restarts
             await migrated_plugin.save_settings({"cardPosition": "over_card"})
         finally:
             await migrated_plugin._unload()
@@ -315,10 +316,38 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         await second_plugin._main()
         try:
             s2 = await second_plugin.get_settings()
-            self.assertEqual(s2["settingsVersion"], 3)
+            self.assertEqual(s2["settingsVersion"], 4)
             self.assertEqual(s2["cardPosition"], "over_card")
         finally:
             await second_plugin._unload()
+
+    async def test_v3_split_width_migrates_default_460_to_380_but_keeps_custom(self) -> None:
+        self.plugin.settings_file.write_text(
+            '{"settingsVersion": 3, "cardPosition": "split_right", "splitWidth": 460}',
+            encoding="utf-8",
+        )
+        p1 = main.Plugin()
+        await p1._main()
+        try:
+            s1 = await p1.get_settings()
+            self.assertEqual(s1["settingsVersion"], 4)
+            self.assertEqual(s1["splitWidth"], 380)
+        finally:
+            await p1._unload()
+
+        # Custom user splitWidth (e.g. 520) should NOT be overwritten
+        self.plugin.settings_file.write_text(
+            '{"settingsVersion": 3, "cardPosition": "split_right", "splitWidth": 520}',
+            encoding="utf-8",
+        )
+        p2 = main.Plugin()
+        await p2._main()
+        try:
+            s2 = await p2.get_settings()
+            self.assertEqual(s2["settingsVersion"], 4)
+            self.assertEqual(s2["splitWidth"], 520)
+        finally:
+            await p2._unload()
 
     async def test_non_steam_app_id_short_circuits(self) -> None:
         res = await self.plugin.get_game_preview(2500000000)

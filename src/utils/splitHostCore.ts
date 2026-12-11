@@ -66,8 +66,8 @@ export function sanitizeClassTokens(rawValues: readonly unknown[]): string[] {
 export function buildSplitActiveCss(): string {
   return `
 html.${SPLIT_ACTIVE_CLASS} [${SPLIT_HOST_ATTR}="flow"] {
-  width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 460px)) !important;
-  max-width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 460px)) !important;
+  width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 380px)) !important;
+  max-width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 380px)) !important;
   margin-left: 0 !important;
   margin-right: auto !important;
   box-sizing: border-box !important;
@@ -77,8 +77,8 @@ html.${SPLIT_ACTIVE_CLASS} [${SPLIT_HOST_ATTR}="flow"] {
 html.${SPLIT_ACTIVE_CLASS} [${SPLIT_HOST_ATTR}="abs"] {
   left: 0 !important;
   right: auto !important;
-  width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 460px)) !important;
-  max-width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 460px)) !important;
+  width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 380px)) !important;
+  max-width: calc(100vw - var(${SPLIT_WIDTH_CSS_VAR}, 380px)) !important;
   margin-left: 0 !important;
   margin-right: auto !important;
   box-sizing: border-box !important;

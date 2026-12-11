@@ -46,7 +46,7 @@ CARD_HEIGHT_MODES = ("auto", "manual")
 SHORTCUT_MODES = ("y", "l3", "r3", "none")
 MUTE_SHORTCUTS = SHORTCUT_MODES
 
-SETTINGS_SCHEMA_VERSION = 3
+SETTINGS_SCHEMA_VERSION = 4
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "settingsVersion": SETTINGS_SCHEMA_VERSION,
@@ -65,7 +65,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "showOnHome": True,
     "showOnLibrary": True,
     "showOnWishlist": True,
-    "splitWidth": 460,
+    "splitWidth": 380,
     "dockWidth": 840,
     "cardWidth": 380,
     "cardHeightMode": "auto",
@@ -550,16 +550,20 @@ class Plugin:
 
                     if raw_version < SETTINGS_SCHEMA_VERSION:
                         # One-time v1/v2 -> v3 upgrade: default users onto Split-Screen Side Inspector
-                        if merged.get("cardPosition") in ("over_card", "dock_auto"):
-                            merged["cardPosition"] = "split_right"
-                        if raw_version < 2 and raw.get("waitForTrailerReady") is True and "triggerMode" not in raw:
-                            merged["waitForTrailerReady"] = False
-                        if raw_version < 2 and merged.get("hoverDelayMs") == 1500 and "triggerMode" not in raw:
-                            merged["hoverDelayMs"] = 1200
-                        if merged.get("cardPosition") == "split_right" and merged.get("triggerMode") == "hybrid":
-                            merged["triggerMode"] = "manual"
-                        if merged.get("descriptionLines") == 3:
-                            merged["descriptionLines"] = 5
+                        if raw_version < 3:
+                            if merged.get("cardPosition") in ("over_card", "dock_auto"):
+                                merged["cardPosition"] = "split_right"
+                            if raw_version < 2 and raw.get("waitForTrailerReady") is True and "triggerMode" not in raw:
+                                merged["waitForTrailerReady"] = False
+                            if raw_version < 2 and merged.get("hoverDelayMs") == 1500 and "triggerMode" not in raw:
+                                merged["hoverDelayMs"] = 1200
+                            if merged.get("cardPosition") == "split_right" and merged.get("triggerMode") == "hybrid":
+                                merged["triggerMode"] = "manual"
+                            if merged.get("descriptionLines") == 3:
+                                merged["descriptionLines"] = 5
+                        # One-time v3 -> v4 upgrade: slim down default split panel width from 460px to 380px
+                        if raw_version < 4 and merged.get("splitWidth") == 460:
+                            merged["splitWidth"] = 380
                         merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
                         migrated = True
             except Exception as exc:
@@ -609,7 +613,7 @@ class Plugin:
         if "showOnWishlist" in new_settings:
             merged["showOnWishlist"] = bool(new_settings["showOnWishlist"])
         if "splitWidth" in new_settings:
-            merged["splitWidth"] = max(340, min(620, int(new_settings["splitWidth"])))
+            merged["splitWidth"] = max(280, min(560, int(new_settings["splitWidth"])))
         if "dockWidth" in new_settings:
             merged["dockWidth"] = max(560, min(1160, int(new_settings["dockWidth"])))
         if "cardWidth" in new_settings:

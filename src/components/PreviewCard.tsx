@@ -24,6 +24,7 @@ import {
   getReviewSentiment,
   getShortcutLabel,
 } from "../utils/reviewHelpers";
+import { AutoScrollDescription } from "./AutoScrollDescription";
 import { TrailerPlayer } from "./TrailerPlayer";
 import type { FooterHintsSlot } from "../utils/splitHost";
 
@@ -377,12 +378,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     isSplit && isRevealed && settings.showControlHints && footerHintsSlot
   );
 
-  // Give split-screen descriptions extra breathing room (up to 8 lines) unless the user
-  // deliberately chose a tight clamp (1-4 lines) or turned descriptions off (0).
-  const effectiveDescriptionLines =
-    isSplit && settings.descriptionLines >= 5
-      ? Math.max(settings.descriptionLines, 8)
-      : settings.descriptionLines;
+  const descriptionText = preview?.shortDescription || fallbackNotice;
 
   const hasFooterBarHints = Boolean(
     (settings.autoPlayTrailer && hasTrailerCandidate && muteShortcutLabel) ||
@@ -506,73 +502,91 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                   <div className="dlp-shimmer" style={{ width: "96%" }} />
                   <div className="dlp-shimmer" style={{ width: "78%" }} />
                 </div>
+              ) : isSplit ? (
+                <AutoScrollDescription
+                  text={descriptionText}
+                  resetKey={`${target.appId}-${settings.splitWidth}`}
+                  active={isRevealed}
+                />
               ) : (
                 <p
                   className="dlp-description"
-                  style={{ WebkitLineClamp: effectiveDescriptionLines }}
+                  style={{ WebkitLineClamp: settings.descriptionLines }}
                 >
-                  {preview?.shortDescription || fallbackNotice}
+                  {descriptionText}
                 </p>
               ))}
           </div>
 
-          <div className="dlp-footer-stack">
-            {settings.showAchievements &&
-              !isNonSteam &&
-              achievements &&
-              achievements.total > 0 && (
-                <div
-                  className={`dlp-achievements${
-                    achievements.percent === 100 ? " dlp-ach-complete" : ""
-                  }`}
-                >
-                  <span className="dlp-ach-label">
-                    <FaTrophy size={10} />
-                    <span>
-                      {achievements.achieved}/{achievements.total}
+          {((settings.showAchievements &&
+            !isNonSteam &&
+            achievements &&
+            achievements.total > 0) ||
+            (settings.showControlHints && !renderHintsInFooterBar)) && (
+            <div className="dlp-footer-stack">
+              {settings.showAchievements &&
+                !isNonSteam &&
+                achievements &&
+                achievements.total > 0 && (
+                  <div
+                    className={`dlp-achievements${
+                      achievements.percent === 100 ? " dlp-ach-complete" : ""
+                    }`}
+                  >
+                    <span className="dlp-ach-label">
+                      <FaTrophy size={10} />
+                      <span>
+                        {achievements.achieved}/{achievements.total}
+                      </span>
                     </span>
-                  </span>
-                  <div className="dlp-ach-bar">
-                    <div
-                      className="dlp-ach-fill"
-                      style={{ width: `${achievements.percent}%` }}
-                    />
+                    <div className="dlp-ach-bar">
+                      <div
+                        className="dlp-ach-fill"
+                        style={{ width: `${achievements.percent}%` }}
+                      />
+                    </div>
+                    <span className="dlp-ach-percent">
+                      {achievements.percent}%
+                    </span>
                   </div>
-                  <span className="dlp-ach-percent">{achievements.percent}%</span>
-                </div>
-              )}
+                )}
 
-            {settings.showControlHints && !renderHintsInFooterBar && (
-              <div className="dlp-hints-bar">
-                <span className="dlp-hint-item">
-                  <span className="dlp-badge-key">A</span>
-                  <span>Open</span>
-                </span>
-                {settings.autoPlayTrailer &&
-                  hasTrailerCandidate &&
-                  muteShortcutLabel && (
+              {settings.showControlHints && !renderHintsInFooterBar && (
+                <div className="dlp-hints-bar">
+                  <span className="dlp-hint-item">
+                    <span className="dlp-badge-key">A</span>
+                    <span>Open</span>
+                  </span>
+                  {settings.autoPlayTrailer &&
+                    hasTrailerCandidate &&
+                    muteShortcutLabel && (
+                      <span className="dlp-hint-item">
+                        <span className="dlp-badge-key">
+                          {muteShortcutLabel}
+                        </span>
+                        <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
+                      </span>
+                    )}
+                  {hasMultipleMediaModes && mediaCycleShortcutLabel && (
                     <span className="dlp-hint-item">
-                      <span className="dlp-badge-key">{muteShortcutLabel}</span>
-                      <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
+                      <span className="dlp-badge-key">
+                        {mediaCycleShortcutLabel}
+                      </span>
+                      <span>Next Media</span>
                     </span>
                   )}
-                {hasMultipleMediaModes && mediaCycleShortcutLabel && (
-                  <span className="dlp-hint-item">
-                    <span className="dlp-badge-key">
-                      {mediaCycleShortcutLabel}
+                  {toggleShortcutLabel && (
+                    <span className="dlp-hint-item">
+                      <span className="dlp-badge-key">
+                        {toggleShortcutLabel}
+                      </span>
+                      <span>Close</span>
                     </span>
-                    <span>Next Media</span>
-                  </span>
-                )}
-                {toggleShortcutLabel && (
-                  <span className="dlp-hint-item">
-                    <span className="dlp-badge-key">{toggleShortcutLabel}</span>
-                    <span>Close</span>
-                  </span>
-                )}
-              </div>
-            )}
-          </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </>

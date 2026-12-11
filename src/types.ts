@@ -53,7 +53,7 @@ export interface PluginSettings {
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
-  settingsVersion: 3,
+  settingsVersion: 4,
   enabled: true,
   triggerMode: "manual",
   toggleShortcut: "r3",
@@ -69,7 +69,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   showOnHome: true,
   showOnLibrary: true,
   showOnWishlist: true,
-  splitWidth: 460,
+  splitWidth: 380,
   dockWidth: 840,
   cardWidth: 380,
   cardHeightMode: "auto",

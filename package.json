@@ -1,6 +1,6 @@
 {
   "name": "decky-library-preview",
-  "version": "1.3.2",
+  "version": "1.3.3",
   "description": "Decky Loader plugin that shows an expanded preview card with game details, review score, and trailer when hovering or focusing on a library game card.",
   "type": "module",
   "main": "dist/index.js",

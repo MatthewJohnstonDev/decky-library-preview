@@ -314,8 +314,8 @@ class PreviewController {
     }
 
     const clampedWidth = Math.min(
-      Math.max(340, this.state.settings.splitWidth || 460),
-      Math.max(340, Math.round(vw * 0.5))
+      Math.max(280, this.state.settings.splitWidth || 380),
+      Math.max(280, Math.round(vw * 0.5))
     );
 
     const targetEl = this.state.activeTarget?.element ?? null;

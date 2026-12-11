@@ -237,8 +237,8 @@ export const SettingsPanel: React.FC = () => {
               description="Width of the right-hand split inspector pane."
               layout="below"
               value={settings.splitWidth}
-              min={340}
-              max={620}
+              min={280}
+              max={560}
               step={20}
               showValue
               valueSuffix=" px"
@@ -321,19 +321,30 @@ export const SettingsPanel: React.FC = () => {
           />
         </PanelSectionRow>
 
-        <PanelSectionRow>
-          <SliderField
-            label="Description Lines"
-            description="Set to 0 to hide the description."
-            layout="below"
-            value={settings.descriptionLines}
-            min={0}
-            max={8}
-            step={1}
-            showValue
-            onChange={(descriptionLines) => update({ descriptionLines })}
-          />
-        </PanelSectionRow>
+        {isSplit ? (
+          <PanelSectionRow>
+            <ToggleField
+              label="Show Description"
+              description="Fills remaining inspector height and slowly auto-scrolls long descriptions."
+              checked={settings.descriptionLines > 0}
+              onChange={(show) => update({ descriptionLines: show ? 5 : 0 })}
+            />
+          </PanelSectionRow>
+        ) : (
+          <PanelSectionRow>
+            <SliderField
+              label="Description Lines"
+              description="Set to 0 to hide the description."
+              layout="below"
+              value={settings.descriptionLines}
+              min={0}
+              max={8}
+              step={1}
+              showValue
+              onChange={(descriptionLines) => update({ descriptionLines })}
+            />
+          </PanelSectionRow>
+        )}
 
         <PanelSectionRow>
           <ToggleField

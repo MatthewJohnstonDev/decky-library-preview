@@ -488,18 +488,27 @@ test("Docked bar positioning auto-flips top/bottom with hysteresis and supports 
   assert.equal(isStickyPanelPosition("dock_auto"), true);
   assert.equal(isStickyPanelPosition("over_card"), false);
 
-  // Split-screen right inspector docks flush on the right edge between Steam header and footer
+  // Split-screen right inspector docks flush on the right edge with slimmer 380px default
   const splitPos = computePreviewPosition(
     { left: 100, top: 120, width: 180, height: 260, right: 280, bottom: 380 },
     viewport,
-    { cardWidth: 380, splitWidth: 460, position: "split_right" }
+    { cardWidth: 380, position: "split_right" }
   );
   assert.equal(splitPos.layoutMode, "split");
-  assert.equal(splitPos.width, 460);
+  assert.equal(splitPos.width, 380);
   assert.equal(splitPos.height, 800 - 96);
-  assert.equal(splitPos.left, 1280 - 460);
+  assert.equal(splitPos.left, 1280 - 380);
   assert.equal(splitPos.top, 48);
   assert.equal(splitPos.originX, "right");
+
+  // Allows slim splitWidth down to 280px
+  const slimSplit = computePreviewPosition(
+    { left: 100, top: 120, width: 180, height: 260, right: 280, bottom: 380 },
+    viewport,
+    { cardWidth: 380, splitWidth: 200, position: "split_right" }
+  );
+  assert.equal(slimSplit.width, 280);
+  assert.equal(slimSplit.left, 1280 - 280);
 
   // Clamps excessively wide splitWidth to 50% of viewport
   const clampedSplit = computePreviewPosition(

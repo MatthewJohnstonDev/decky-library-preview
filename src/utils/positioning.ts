@@ -25,7 +25,8 @@ const DEFAULT_BOTTOM_SAFE_MARGIN = 48;
 const DEFAULT_HORIZONTAL_MARGIN = 16;
 const BESIDE_CARD_GAP = 14;
 const DOCK_DEFAULT_HEIGHT = 212;
-const SPLIT_DEFAULT_WIDTH = 460;
+const SPLIT_DEFAULT_WIDTH = 380;
+const SPLIT_MIN_WIDTH = 280;
 const DOCK_FLIP_TOP_RATIO = 0.55;
 const DOCK_FLIP_BOTTOM_RATIO = 0.45;
 
@@ -93,9 +94,9 @@ export function computePreviewPosition(
   const availableHeight = Math.max(200, viewport.height - topSafe - bottomSafe);
 
   if (isSplitPosition(position)) {
-    const maxSplitWidth = Math.max(340, Math.round(viewport.width * 0.5));
+    const maxSplitWidth = Math.max(SPLIT_MIN_WIDTH, Math.round(viewport.width * 0.5));
     const width = Math.min(
-      Math.max(340, options.splitWidth ?? SPLIT_DEFAULT_WIDTH),
+      Math.max(SPLIT_MIN_WIDTH, options.splitWidth ?? SPLIT_DEFAULT_WIDTH),
       maxSplitWidth
     );
     return {
