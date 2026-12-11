@@ -1,5 +1,5 @@
 import { findSP, getFocusNavController, Navigation, Router } from "@decky/ui";
-import type { AchievementProgress, LocalAppOverview, PluginSettings } from "../types";
+import type { AchievementProgress, LocalAppOverview } from "../types";
 import { isNonSteamAppId } from "./appIdExtractor";
 import { computeAchievementProgress, mapSteamReviewScoreToDesc } from "./reviewHelpers";
 
@@ -284,51 +284,6 @@ export function getCurrentPathname(spWin?: Window | null): string {
   }
 
   return "";
-}
-
-/**
- * Determine if the current Steam UI route allows showing library card previews.
- */
-export function isPreviewAllowedOnRoute(
-  pathname: string,
-  settings: PluginSettings
-): boolean {
-  if (!settings.enabled) return false;
-  if (!pathname || pathname === "/index.html") {
-    return settings.showOnHome || settings.showOnLibrary;
-  }
-
-  const lower = pathname.toLowerCase();
-
-  // Never show while inside a specific game's App Details page, store, settings, or overlays
-  if (
-    lower.includes("/library/app/") ||
-    lower.includes("/steamweb") ||
-    lower.includes("/settings") ||
-    lower.includes("/zoo") ||
-    lower.includes("/console") ||
-    lower.includes("/login") ||
-    lower.includes("/media") ||
-    lower.includes("/chat") ||
-    lower.includes("/downloads") ||
-    lower.includes("/approperties")
-  ) {
-    return false;
-  }
-
-  const isWishlist = lower.includes("wishlist");
-  const isHome = lower === "/library/home" || lower === "/" || lower.endsWith("/home");
-  const isLibrary =
-    !isWishlist &&
-    ((lower.startsWith("/library") && !isHome) ||
-      lower.includes("collection") ||
-      lower.includes("library"));
-
-  if (isWishlist) return settings.showOnWishlist;
-  if (isHome) return settings.showOnHome;
-  if (isLibrary) return settings.showOnLibrary;
-
-  return settings.showOnHome || settings.showOnLibrary;
 }
 
 export function hasBlockingModalOrMenu(doc: Document): boolean {

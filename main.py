@@ -48,7 +48,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "trailerVolume": 0.35,
     "showOnHome": True,
     "showOnLibrary": True,
-    "showOnWishlist": True,
     "splitWidth": 380,
     "showDescription": True,
     "showGenres": False,
@@ -497,6 +496,10 @@ class Plugin:
                 )
                 """
             )
+            self._db_conn.execute(
+                "CREATE INDEX IF NOT EXISTS game_previews_by_error "
+                "ON game_previews(is_error)"
+            )
             self._db_conn.commit()
 
     def _load_settings_from_disk(self) -> Dict[str, Any]:
@@ -576,8 +579,6 @@ class Plugin:
             merged["showOnHome"] = bool(new_settings["showOnHome"])
         if "showOnLibrary" in new_settings:
             merged["showOnLibrary"] = bool(new_settings["showOnLibrary"])
-        if "showOnWishlist" in new_settings:
-            merged["showOnWishlist"] = bool(new_settings["showOnWishlist"])
         if "splitWidth" in new_settings:
             merged["splitWidth"] = max(280, min(560, int(new_settings["splitWidth"])))
         if "showDescription" in new_settings:
@@ -1248,7 +1249,8 @@ class Plugin:
             with self._db_lock:
                 if self._db_conn is not None:
                     row = self._db_conn.execute(
-                        "SELECT COUNT(*), SUM(CASE WHEN is_error = 1 THEN 1 ELSE 0 END) FROM game_previews"
+                        "SELECT (SELECT COUNT(*) FROM game_previews), "
+                        "(SELECT COUNT(*) FROM game_previews WHERE is_error = 1)"
                     ).fetchone()
                     if row:
                         entries = int(row[0] or 0)

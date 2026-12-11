@@ -205,7 +205,10 @@ export function extractAppIdFromCard(el: Element): number | null {
 
   let parent: Element | null = (el as HTMLElement).parentElement ?? null;
   for (let i = 0; i < 3 && parent; i += 1) {
-    const fromParentDirect = extractDirectDataOrImgAppId(parent);
+    // A sibling card's artwork does not identify the focused element.
+    const fromParentDirect = readNumericAppId(
+      parent.getAttribute?.("data-appid") ?? parent.getAttribute?.("data-app-id")
+    );
     if (fromParentDirect !== null) return fromParentDirect;
 
     const fromParentFiber = extractAppIdFromElementFiber(parent, 12);
@@ -229,6 +232,9 @@ export interface FoundCardMatch {
 export function findCardElementFromNode(
   node: Element | null | undefined
 ): FoundCardMatch | null {
+  if (node?.closest?.('[role="tab"], [role="tablist"], input, textarea, select')) {
+    return null;
+  }
   let cur: Element | null | undefined = node;
   for (let i = 0; i < 6 && cur; i += 1) {
     if (isLikelyLibraryCardElement(cur)) {

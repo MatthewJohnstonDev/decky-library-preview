@@ -47,10 +47,10 @@ import {
   getFocusedGamepadElement,
   getLocalAppOverview,
   hasBlockingModalOrMenu,
-  isPreviewAllowedOnRoute,
   isSideMenuOpen,
   resolveSPWindow,
 } from "./utils/steamClient";
+import { isPreviewAllowedOnRoute } from "./utils/previewRoute";
 import { getShortcutButtonCode } from "./utils/reviewHelpers";
 import { AsyncLruCache } from "./utils/memoryCache";
 import { getFocusNavController } from "@decky/ui";
@@ -59,7 +59,6 @@ const MAX_MEMORY_CACHE = 80;
 const ACHIEVEMENT_CACHE_TTL_MS = 2 * 60 * 1000;
 const ACHIEVEMENT_NULL_RETRY_TTL_MS = 15 * 1000;
 const STICKY_SWITCH_DEBOUNCE_MS = 180;
-const FOCUS_LOSS_GRACE_MS = 380;
 const PORTAL_ROOT_ID = "decky-library-preview-root";
 
 export interface PreviewOverlayState {
@@ -112,6 +111,7 @@ function summarizeElement(el: Element | null | undefined): string {
 
 class PreviewController {
   private started = false;
+  private sessionPath = "";
   private state: PreviewOverlayState = {
     portalContainer: null,
     activeTarget: null,
@@ -148,13 +148,12 @@ class PreviewController {
   });
 
   private stickySwitchTimerId: number | null = null;
-  private focusLossTimerId: number | null = null;
   private testTimerId: number | null = null;
   private spPollTimerId: number | null = null;
   private fallbackTimerId: number | null = null;
   private candidateEl: HTMLElement | null = null;
   private currentFocusedMatch: FoundCardMatch | null = null;
-  private isTestPreview = false;
+  private openFocusedTestCard: (() => boolean) | null = null;
   private spWin: Window | null = null;
   private spCleanup: (() => void) | null = null;
   private settingsUnsub: (() => void) | null = null;
@@ -185,8 +184,12 @@ class PreviewController {
   }
 
   private setState(patch: Partial<PreviewOverlayState>): void {
+    if (patch.sessionOpen === false) this.sessionPath = "";
     this.state = { ...this.state, ...patch };
-    this.syncSplitLayout();
+    if ("activeTarget" in patch || "focusedPrompt" in patch ||
+        "viewport" in patch || "settings" in patch || "portalContainer" in patch) {
+      this.syncSplitLayout();
+    }
     for (const listener of this.listeners) {
       try {
         listener(this.state);
@@ -396,7 +399,6 @@ class PreviewController {
     this.spWin = null;
     this.candidateEl = null;
     this.currentFocusedMatch = null;
-    this.isTestPreview = false;
     this.setState({
       portalContainer: null,
       activeTarget: null,
@@ -474,10 +476,6 @@ class PreviewController {
       window.clearTimeout(this.stickySwitchTimerId);
       this.stickySwitchTimerId = null;
     }
-    if (this.focusLossTimerId !== null) {
-      window.clearTimeout(this.focusLossTimerId);
-      this.focusLossTimerId = null;
-    }
   }
 
   private clearTestTimer(): void {
@@ -490,7 +488,6 @@ class PreviewController {
   private dismissPreview(reason = "idle", preservePrompt = false): void {
     this.clearStickyTimers();
     this.clearTestTimer();
-    this.isTestPreview = false;
     this.candidateEl = null;
 
     const nextPrompt =
@@ -771,6 +768,7 @@ class PreviewController {
           };
         }
         diagnosticsStore.update({ focusedSummary: summarizeElement(activeEl) });
+        if (activeEl.closest('[role="tab"], [role="tablist"]')) return null;
         const fromActive = findCardElementFromNode(activeEl);
         if (fromActive) return fromActive;
       }
@@ -780,6 +778,7 @@ class PreviewController {
         if (!activeEl || activeEl === spDoc.body) {
           diagnosticsStore.update({ focusedSummary: summarizeElement(navEl) });
         }
+        if (navEl.closest('[role="tab"], [role="tablist"]')) return null;
         const fromNav = findCardElementFromNode(navEl);
         if (fromNav) return fromNav;
       }
@@ -820,6 +819,14 @@ class PreviewController {
       return false;
     };
 
+    const dismissOnPageChange = (pathname: string): boolean => {
+      if (!this.state.sessionOpen || !pathname) return false;
+      if (this.sessionPath === pathname) return false;
+      this.currentFocusedMatch = null;
+      this.dismissPreview("page-changed");
+      return true;
+    };
+
     const activateCardTarget = (
       el: HTMLElement,
       appId: number,
@@ -827,6 +834,7 @@ class PreviewController {
     ) => {
       const latestSettings = this.state.settings;
       const latestRoute = getCurrentPathname(spWin);
+      if (dismissOnPageChange(latestRoute)) return;
       if (
         !latestSettings.enabled ||
         isSideMenuOpen() ||
@@ -844,7 +852,8 @@ class PreviewController {
         return;
       }
 
-      if (this.state.activeTarget?.element === el) {
+      if (!this.state.sessionOpen) this.sessionPath = latestRoute;
+      if (this.state.activeTarget?.element === el && this.state.activeTarget.appId === appId) {
         updateViewport();
         this.setState({
           activeTarget: { ...this.state.activeTarget, rect },
@@ -871,11 +880,19 @@ class PreviewController {
       void this.loadPreviewForApp(appId);
     };
 
+    this.openFocusedTestCard = () => {
+      if (isSideMenuOpen() || hasBlockingModalOrMenu(spDoc)) return false;
+      const match = resolveFocusedMatch();
+      if (!match) return false;
+      activateCardTarget(match.element, match.appId, { preserveMute: false });
+      return this.state.activeTarget?.element === match.element;
+    };
+
     const scheduleMatch = (match: FoundCardMatch | null) => {
-      if (this.isTestPreview) return;
 
       const currentSettings = this.state.settings;
       const pathname = getCurrentPathname(spWin);
+      if (dismissOnPageChange(pathname)) return;
       const routeAllowed = isPreviewAllowedOnRoute(pathname, currentSettings);
       const sideMenu = isSideMenuOpen();
       const modalBlocking = hasBlockingModalOrMenu(spDoc);
@@ -931,19 +948,9 @@ class PreviewController {
 
       if (!match) {
         this.currentFocusedMatch = null;
-        if (this.state.sessionOpen && this.state.activeTarget !== null) {
-          // Grace window so rapid row-scrolling or brief focus transitions don't close the inspector
-          if (this.focusLossTimerId === null) {
-            this.focusLossTimerId = window.setTimeout(() => {
-              this.focusLossTimerId = null;
-              const rechecked = resolveFocusedMatch();
-              if (!rechecked) {
-                this.dismissPreview("idle");
-              } else {
-                scheduleMatch(rechecked);
-              }
-            }, FOCUS_LOSS_GRACE_MS);
-          }
+        if (this.state.sessionOpen) {
+          this.clearStickyTimers();
+          this.candidateEl = null;
           return;
         }
         if (
@@ -954,12 +961,6 @@ class PreviewController {
           this.dismissPreview("idle");
         }
         return;
-      }
-
-      // Valid match found — cancel any pending focus-loss grace timer
-      if (this.focusLossTimerId !== null) {
-        window.clearTimeout(this.focusLossTimerId);
-        this.focusLossTimerId = null;
       }
 
       this.currentFocusedMatch = match;
@@ -989,7 +990,9 @@ class PreviewController {
       }
 
       // Inspector is open: update in-place smoothly as focus moves across game cards
-      if (this.state.activeTarget?.element === el) {
+      if (this.state.activeTarget?.element === el && this.state.activeTarget.appId === appId) {
+        this.clearStickyTimers();
+        this.candidateEl = el;
         return;
       }
       if (this.candidateEl === el && this.stickySwitchTimerId !== null) {
@@ -1009,7 +1012,12 @@ class PreviewController {
 
       this.stickySwitchTimerId = window.setTimeout(() => {
         this.stickySwitchTimerId = null;
-        activateCardTarget(el, appId, { preserveMute: true });
+        const focused = resolveFocusedMatch();
+        if (focused?.element === el && focused.appId === appId) {
+          activateCardTarget(el, appId, { preserveMute: true });
+        } else {
+          scheduleMatch(focused);
+        }
       }, STICKY_SWITCH_DEBOUNCE_MS);
     };
 
@@ -1112,7 +1120,7 @@ class PreviewController {
           isPreviewAllowedOnRoute(pathname, s) &&
           !hasBlockingModalOrMenu(spDoc)
         ) {
-          const match = this.currentFocusedMatch || resolveFocusedMatch();
+          const match = resolveFocusedMatch();
           if (match) {
             evt.preventDefault();
             evt.stopPropagation();
@@ -1159,14 +1167,12 @@ class PreviewController {
     };
 
     const handleScroll = () => {
-      if (this.isTestPreview) return;
       if (this.state.sessionOpen) {
         syncFocusWithRaf();
       }
     };
 
     const handleKeyDown = (evt: KeyboardEvent) => {
-      if (this.isTestPreview) return;
       if (evt.key === "Escape" && this.state.activeTarget !== null) {
         this.dismissPreview("dismissed-input", true);
         return;
@@ -1182,7 +1188,6 @@ class PreviewController {
     };
 
     const handleBlur = () => {
-      if (this.isTestPreview) return;
       if (isSideMenuOpen()) {
         this.clearStickyTimers();
         this.candidateEl = null;
@@ -1212,10 +1217,11 @@ class PreviewController {
     spWin.addEventListener("resize", updateViewport);
 
     const watchdogId = window.setInterval(() => {
-      if (this.isTestPreview || !this.state.settings.enabled) return;
+      if (!this.state.settings.enabled) return;
 
       const sideMenu = isSideMenuOpen();
       const pathname = getCurrentPathname(spWin);
+      if (dismissOnPageChange(pathname)) return;
       const routeAllowed = isPreviewAllowedOnRoute(pathname, this.state.settings);
       diagnosticsStore.update({
         route: pathname || "(root)",
@@ -1251,22 +1257,14 @@ class PreviewController {
 
       const current = this.state.activeTarget;
       if (current) {
-        if (
-          !current.element.isConnected ||
-          hasBlockingModalOrMenu(spDoc) ||
-          !isElementStillFocused(current.element)
-        ) {
-          const nextMatch = resolveFocusedMatch();
-          if (nextMatch) {
-            scheduleMatch(nextMatch);
-          } else {
-            this.dismissPreview("watchdog-dismiss");
-          }
+        if (hasBlockingModalOrMenu(spDoc)) {
+          this.dismissPreview("blocked-modal");
           return;
         }
-
         const focusedMatch = resolveFocusedMatch();
-        if (focusedMatch && focusedMatch.element !== current.element) {
+        if (focusedMatch
+          ? focusedMatch.element !== current.element || focusedMatch.appId !== current.appId
+          : this.currentFocusedMatch !== null) {
           scheduleMatch(focusedMatch);
         }
       } else {
@@ -1295,6 +1293,7 @@ class PreviewController {
     syncFocusWithRaf();
 
     this.spCleanup = () => {
+      this.openFocusedTestCard = null;
       if (rafId !== null) {
         window.cancelAnimationFrame(rafId);
       }
@@ -1340,39 +1339,24 @@ class PreviewController {
       this.attachToSPWindow(spWin);
     }
 
+    const page = getCurrentPathname(spWin);
+    if (!isPreviewAllowedOnRoute(page, this.state.settings)) return;
+
     closeSideMenusSafe();
-    this.clearStickyTimers();
     this.clearTestTimer();
-
-    const vw = spWin.innerWidth || 1280;
-    const vh = spWin.innerHeight || 800;
-    const testAppId = diagnosticsStore.getSnapshot().lastAppId || 413150;
-    const anchorRect: RectBox = {
-      left: Math.round((vw - 180) / 2),
-      top: Math.round(vh * 0.2),
-      width: 180,
-      height: 240,
-      right: Math.round((vw + 180) / 2),
-      bottom: Math.round(vh * 0.2 + 240),
+    // Steam restores card focus asynchronously after closing Quick Access.
+    const deadline = Date.now() + 1000;
+    const tryOpen = () => {
+      this.testTimerId = null;
+      if (getCurrentPathname(spWin) !== page ||
+          !isPreviewAllowedOnRoute(page, this.state.settings)) return;
+      if (this.openFocusedTestCard?.()) {
+        this.testTimerId = window.setTimeout(() => this.dismissPreview("test-finished"), 6000);
+      } else if (Date.now() < deadline) {
+        this.testTimerId = window.setTimeout(tryOpen, 100);
+      }
     };
-
-    this.isTestPreview = true;
-    this.setState({
-      viewport: { width: vw, height: vh },
-      focusedPrompt: null,
-      sessionOpen: true,
-      activeTarget: {
-        appId: testAppId,
-        element: spWin.document.body,
-        rect: anchorRect,
-      },
-      activeMediaCycleIndex: 0,
-    });
-    void this.loadPreviewForApp(testAppId);
-
-    this.testTimerId = window.setTimeout(() => {
-      this.dismissPreview("test-finished");
-    }, 6000);
+    tryOpen();
   }
 }
 

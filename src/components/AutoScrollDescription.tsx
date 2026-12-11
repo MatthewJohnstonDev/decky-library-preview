@@ -66,96 +66,52 @@ export const AutoScrollDescription: React.FC<AutoScrollDescriptionProps> = ({
     contentEl.style.transform = "translate3d(0, 0, 0)";
     contentEl.style.opacity = "1";
 
-    if (!active || overflowPx <= MIN_OVERFLOW_PX) {
+    if (!active || overflowPx <= MIN_OVERFLOW_PX || typeof contentEl.animate !== "function") {
       setMaskState("none");
       return;
     }
 
-    setMaskState("top");
+    const top = "translate3d(0, 0, 0)";
+    const nearTop = "translate3d(0, -2px, 0)";
+    const bottom = `translate3d(0, -${overflowPx}px, 0)`;
+    let animation: Animation | undefined;
 
-    const win = contentEl.ownerDocument?.defaultView ?? window;
-    const reqAnim = win.requestAnimationFrame.bind(win);
-    const cancelAnim = win.cancelAnimationFrame.bind(win);
-
-    type Phase = "pause_top" | "scrolling" | "pause_bottom" | "fade_out" | "fade_in";
-    let phase: Phase = "pause_top";
-    let phaseElapsedMs = 0;
-    let offsetPx = 0;
-    let lastMask: ScrollMaskState = "top";
-    let lastTimestamp: number | null = null;
-    let rafId = 0;
-
-    const updateMask = (next: ScrollMaskState) => {
-      if (next !== lastMask) {
-        lastMask = next;
-        setMaskState(next);
-      }
+    const play = (frames: Keyframe[], duration: number, delay: number, done: () => void) => {
+      animation?.cancel();
+      animation = contentEl.animate(frames, { duration, delay, fill: "both" });
+      animation.onfinish = done;
     };
 
-    const tick = (now: number) => {
-      if (lastTimestamp === null) {
-        lastTimestamp = now;
-      }
-      // Clamp frame delta so tab/sleep pauses never cause a huge jump
-      const dtMs = Math.min(100, Math.max(0, now - lastTimestamp));
-      lastTimestamp = now;
-      phaseElapsedMs += dtMs;
+    function startCycle() {
+      setMaskState("top");
+      play([{ transform: top }, { transform: nearTop }],
+        2000 / SCROLL_SPEED_PX_PER_SEC, TOP_PAUSE_MS, scrollToBottom);
+    }
 
-      if (phase === "pause_top") {
-        if (phaseElapsedMs >= TOP_PAUSE_MS) {
-          phase = "scrolling";
-          phaseElapsedMs = 0;
-        }
-      } else if (phase === "scrolling") {
-        offsetPx = Math.min(
-          overflowPx,
-          offsetPx + (dtMs / 1000) * SCROLL_SPEED_PX_PER_SEC
-        );
-        contentEl.style.transform = `translate3d(0, -${offsetPx.toFixed(2)}px, 0)`;
+    function scrollToBottom() {
+      setMaskState("mid");
+      play([{ transform: nearTop }, { transform: bottom }],
+        (overflowPx - 2) * 1000 / SCROLL_SPEED_PX_PER_SEC, 0, fadeAtBottom);
+    }
 
-        if (offsetPx >= overflowPx - 1) {
-          offsetPx = overflowPx;
-          contentEl.style.transform = `translate3d(0, -${offsetPx.toFixed(2)}px, 0)`;
-          updateMask("bottom");
-          phase = "pause_bottom";
-          phaseElapsedMs = 0;
-        } else if (offsetPx > 2) {
-          updateMask("mid");
-        }
-      } else if (phase === "pause_bottom") {
-        if (phaseElapsedMs >= BOTTOM_PAUSE_MS) {
-          phase = "fade_out";
-          phaseElapsedMs = 0;
-        }
-      } else if (phase === "fade_out") {
-        const progress = Math.min(1, phaseElapsedMs / FADE_OUT_MS);
-        contentEl.style.opacity = (1 - progress).toFixed(3);
-        if (progress >= 1) {
-          offsetPx = 0;
-          contentEl.style.transform = "translate3d(0, 0, 0)";
-          updateMask("top");
-          phase = "fade_in";
-          phaseElapsedMs = 0;
-        }
-      } else if (phase === "fade_in") {
-        const progress = Math.min(1, phaseElapsedMs / FADE_IN_MS);
-        contentEl.style.opacity = progress.toFixed(3);
-        if (progress >= 1) {
-          contentEl.style.opacity = "1";
-          phase = "pause_top";
-          phaseElapsedMs = 0;
-        }
-      }
+    function fadeAtBottom() {
+      setMaskState("bottom");
+      play([{ transform: bottom, opacity: 1 }, { transform: bottom, opacity: 0 }],
+        FADE_OUT_MS, BOTTOM_PAUSE_MS, fadeAtTop);
+    }
 
-      rafId = reqAnim(tick);
-    };
+    function fadeAtTop() {
+      setMaskState("top");
+      play([{ transform: top, opacity: 0 }, { transform: top, opacity: 1 }],
+        FADE_IN_MS, 0, startCycle);
+    }
 
-    rafId = reqAnim(tick);
-
+    startCycle();
     return () => {
-      cancelAnim(rafId);
-      contentEl.style.transform = "translate3d(0, 0, 0)";
-      contentEl.style.opacity = "1";
+      if (animation) {
+        animation.onfinish = null;
+        animation.cancel();
+      }
     };
   }, [active, overflowPx, text, resetKey]);
 

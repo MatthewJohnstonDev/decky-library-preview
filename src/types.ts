@@ -17,7 +17,6 @@ export interface PluginSettings {
   trailerVolume: number;
   showOnHome: boolean;
   showOnLibrary: boolean;
-  showOnWishlist: boolean;
   splitWidth: number;
   showDescription: boolean;
   showGenres: boolean;
@@ -43,7 +42,6 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   trailerVolume: 0.35,
   showOnHome: true,
   showOnLibrary: true,
-  showOnWishlist: true,
   splitWidth: 380,
   showDescription: true,
   showGenres: false,

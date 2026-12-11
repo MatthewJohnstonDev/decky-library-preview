@@ -1,6 +1,6 @@
 # Library Preview (Decky Loader Plugin)
 
-A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Press **`R3`** inside Steam's Library, Home, or Wishlist Browser to toggle a **Split-Screen Side Inspector** that narrows Steam's grid cleanly to the left and displays a full-height trailer, auto-scrolling store description, Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, library status, and achievements flush on the right—with zero overlap.
+A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Press **`R3`** on a game card in Steam�s Home or Library screen to toggle a **Split-Screen Side Inspector** that narrows Steam's grid cleanly to the left and displays a full-height trailer, auto-scrolling store description, Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, library status, and achievements flush on the right—with zero overlap.
 
 ## Features
 

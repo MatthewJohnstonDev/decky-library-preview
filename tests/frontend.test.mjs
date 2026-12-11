@@ -1,4 +1,5 @@
 import test from "node:test";
+import { isPreviewAllowedOnRoute } from "../src/utils/previewRoute.ts";
 import assert from "node:assert/strict";
 
 import {
@@ -794,4 +795,16 @@ test("resolveSteamChromeMetrics unifies top Header and finds empty bottom BasicF
   assert.equal(flexSlot.top, 760);
   assert.equal(flexSlot.height, 40);
   assert.ok(flexSlot.left >= 150 && flexSlot.left + flexSlot.width <= 790);
+});
+
+test("preview opens only on enabled Home and Library browsing routes", () => {
+  const settings = { enabled: true, showOnHome: true, showOnLibrary: true };
+  for (const path of ["/", "/home", "/library/home", "/library", "/library/collection/42", "/library/all/?tab=1"]) {
+    assert.equal(isPreviewAllowedOnRoute(path, settings), true, path);
+  }
+  for (const path of ["", "/index.html", "/wishlist", "/library/app/42", "/store/home", "/library/settings", "/library/wishlist", "/other/library"]) {
+    assert.equal(isPreviewAllowedOnRoute(path, settings), false, path);
+  }
+  assert.equal(isPreviewAllowedOnRoute("/library/home", { ...settings, showOnHome: false }), false);
+  assert.equal(isPreviewAllowedOnRoute("/library", { ...settings, showOnLibrary: false }), false);
 });

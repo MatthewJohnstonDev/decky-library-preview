@@ -354,13 +354,6 @@ export const SettingsPanel: React.FC = () => {
           />
         </PanelSectionRow>
 
-        <PanelSectionRow>
-          <ToggleField
-            label="Show on Wishlist Browser"
-            checked={settings.showOnWishlist}
-            onChange={(showOnWishlist) => update({ showOnWishlist })}
-          />
-        </PanelSectionRow>
       </PanelSection>
 
       <PanelSection title="Cache & Diagnostics">
