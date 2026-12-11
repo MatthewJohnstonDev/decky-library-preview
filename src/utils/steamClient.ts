@@ -226,13 +226,28 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
     addArt(anyStore.GetVerticalCapsuleURLForApp?.(overview));
     addArt(anyStore.GetCachedVerticalCapsuleURL?.(overview));
 
-    const deckCatRaw = Number(overview.steam_deck_compat_category || 0);
+    const deckCatRaw = Number(
+      overview.steam_deck_compat_category || overview.steam_os_compat_category || 0
+    );
     const deckCategory = Number.isFinite(deckCatRaw) && deckCatRaw > 0 ? deckCatRaw : 0;
+
+    const perClient = overview.local_per_client_data ?? overview.GetPerClientData?.("local");
+    const isInstalled = perClient?.installed === true;
+    const sizeRaw = Number(overview.size_on_disk ?? perClient?.bytes_total ?? 0);
+    const sizeOnDiskBytes = Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 0;
+    const minutesRaw = Number(
+      overview.minutes_playtime_forever ?? overview.nPlaytimeForever ?? 0
+    );
+    const minutesPlayedForever =
+      Number.isFinite(minutesRaw) && minutesRaw > 0 ? minutesRaw : 0;
 
     return {
       appId,
       displayName: displayName || `App ${appId}`,
       isNonSteam,
+      isInstalled,
+      sizeOnDiskBytes,
+      minutesPlayedForever,
       reviewScoreDesc,
       reviewPercent,
       deckCategory,
@@ -301,12 +316,15 @@ export function isPreviewAllowedOnRoute(
     return false;
   }
 
+  const isWishlist = lower.includes("wishlist");
   const isHome = lower === "/library/home" || lower === "/" || lower.endsWith("/home");
   const isLibrary =
-    (lower.startsWith("/library") && !isHome) ||
-    lower.includes("collection") ||
-    lower.includes("library");
+    !isWishlist &&
+    ((lower.startsWith("/library") && !isHome) ||
+      lower.includes("collection") ||
+      lower.includes("library"));
 
+  if (isWishlist) return settings.showOnWishlist;
   if (isHome) return settings.showOnHome;
   if (isLibrary) return settings.showOnLibrary;
 

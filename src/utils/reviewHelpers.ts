@@ -2,7 +2,8 @@ import type {
   AchievementProgress,
   HltbData,
   HltbDisplayMode,
-  MuteShortcutMode,
+  LocalAppOverview,
+  ShortcutMode,
 } from "../types";
 
 const STEAM_REVIEW_SCORE_LABELS: Record<number, string> = {
@@ -165,30 +166,85 @@ export function formatAchievementSummary(
   return `${progress.achieved} / ${progress.total} (${progress.percent}%)`;
 }
 
-const MUTE_SHORTCUT_CODES: Record<MuteShortcutMode, number | null> = {
+const SHORTCUT_CODES: Record<ShortcutMode, number | null> = {
   y: 4,     // GamepadButton.OPTIONS
   l3: 15,   // GamepadButton.LSTICK_CLICK
   r3: 16,   // GamepadButton.RSTICK_CLICK
   none: null,
 };
 
-const MUTE_SHORTCUT_LABELS: Record<MuteShortcutMode, string | null> = {
+const SHORTCUT_LABELS: Record<ShortcutMode, string | null> = {
   y: "Y",
   l3: "L3",
   r3: "R3",
   none: null,
 };
 
-export function getMuteShortcutButtonCode(
-  mode: MuteShortcutMode
-): number | null {
-  return MUTE_SHORTCUT_CODES[mode] ?? null;
+export function getShortcutButtonCode(mode: ShortcutMode): number | null {
+  return SHORTCUT_CODES[mode] ?? null;
 }
 
-export function getMuteShortcutLabel(
-  mode: MuteShortcutMode
+export function getShortcutLabel(mode: ShortcutMode): string | null {
+  return SHORTCUT_LABELS[mode] ?? null;
+}
+
+export function getMuteShortcutButtonCode(mode: ShortcutMode): number | null {
+  return getShortcutButtonCode(mode);
+}
+
+export function getMuteShortcutLabel(mode: ShortcutMode): string | null {
+  return getShortcutLabel(mode);
+}
+
+export function formatPlaytimeCompact(
+  minutes: number | null | undefined
 ): string | null {
-  return MUTE_SHORTCUT_LABELS[mode] ?? null;
+  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) {
+    return null;
+  }
+  if (minutes < 60) {
+    return `${Math.round(minutes)}m played`;
+  }
+  const hours = minutes / 60;
+  return `${hours >= 100 ? Math.round(hours) : hours.toFixed(1)}h played`;
+}
+
+export function formatDiskSizeCompact(
+  bytes: number | null | undefined
+): string | null {
+  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
+    return null;
+  }
+  const mb = bytes / (1024 * 1024);
+  if (mb < 1024) {
+    return `${Math.max(1, Math.round(mb))} MB`;
+  }
+  const gb = mb / 1024;
+  if (gb < 1024) {
+    return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1)} GB`;
+  }
+  return `${(gb / 1024).toFixed(1)} TB`;
+}
+
+export function formatLibraryStatusLabel(
+  overview: LocalAppOverview | null | undefined
+): string | null {
+  if (!overview) return null;
+  const parts: string[] = [];
+
+  if (overview.isInstalled) {
+    const size = formatDiskSizeCompact(overview.sizeOnDiskBytes);
+    parts.push(size ? `Installed · ${size}` : "Installed");
+  }
+
+  const playtime = formatPlaytimeCompact(overview.minutesPlayedForever);
+  if (playtime) {
+    parts.push(playtime);
+  } else if (!overview.isNonSteam) {
+    parts.push("Unplayed");
+  }
+
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function getDeckBadgeInfo(

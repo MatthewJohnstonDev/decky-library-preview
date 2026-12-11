@@ -21,15 +21,23 @@ import type {
   CardHeightMode,
   CardPositionMode,
   HltbDisplayMode,
-  MuteShortcutMode,
   PluginSettings,
+  ShortcutMode,
   TrailerResolution,
+  TriggerMode,
 } from "../types";
+import { isDockedPosition } from "../utils/positioning";
 
-const MUTE_SHORTCUT_OPTIONS: DropdownOption[] = [
-  { data: "y", label: "Y Button" },
-  { data: "l3", label: "Left Stick Click (L3)" },
+const TRIGGER_MODE_OPTIONS: DropdownOption[] = [
+  { data: "hybrid", label: "Shortcut + Auto-Hover" },
+  { data: "manual", label: "Press Shortcut Only (On-Demand)" },
+  { data: "auto", label: "Auto-Hover Only" },
+];
+
+const SHORTCUT_OPTIONS: DropdownOption[] = [
   { data: "r3", label: "Right Stick Click (R3)" },
+  { data: "l3", label: "Left Stick Click (L3)" },
+  { data: "y", label: "Y Button" },
   { data: "none", label: "Disabled" },
 ];
 
@@ -39,7 +47,11 @@ const HEIGHT_MODE_OPTIONS: DropdownOption[] = [
 ];
 
 const POSITION_OPTIONS: DropdownOption[] = [
-  { data: "over_card", label: "Over Hovered Card" },
+  { data: "dock_auto", label: "Docked Bar (Auto Top / Bottom)" },
+  { data: "dock_bottom", label: "Docked Bar (Bottom)" },
+  { data: "dock_top", label: "Docked Bar (Top)" },
+  { data: "beside_card", label: "Beside Focused Card" },
+  { data: "over_card", label: "Over Focused Card" },
   { data: "center", label: "Center of Screen" },
   { data: "top_right", label: "Top Right" },
   { data: "bottom_right", label: "Bottom Right" },
@@ -76,6 +88,7 @@ export const SettingsPanel: React.FC = () => {
   );
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [clearing, setClearing] = useState(false);
+  const [showDiagnostics, setShowDiagnostics] = useState(false);
 
   const refreshStats = async () => {
     try {
@@ -117,51 +130,78 @@ export const SettingsPanel: React.FC = () => {
     0,
     RESOLUTION_OPTIONS.indexOf(settings.maxResolution)
   );
+  const isDocked = isDockedPosition(settings.cardPosition);
 
   return (
     <div>
-      <PanelSection title="Status & Diagnostics">
+      <PanelSection title="General & Trigger">
         <PanelSectionRow>
-          <div
-            style={{
-              fontSize: "11px",
-              opacity: 0.85,
-              lineHeight: 1.45,
-              padding: "4px 0",
-              wordBreak: "break-word",
-            }}
-          >
-            <div>
-              <strong>SP Window:</strong>{" "}
-              {diagnostics.spConnected
-                ? `Connected (${diagnostics.windowTitle || "SP"})`
-                : "Waiting..."}
-            </div>
-            <div>
-              <strong>Renderer:</strong> {diagnostics.renderMode} ·{" "}
-              <strong>Backend:</strong> {diagnostics.backendStatus}
-            </div>
-            <div>
-              <strong>Route:</strong> {diagnostics.route || "(none)"} (
-              {diagnostics.routeAllowed ? "Allowed" : "Blocked"})
-            </div>
-            <div>
-              <strong>Focused:</strong> {diagnostics.focusedSummary}
-            </div>
-            <div>
-              <strong>State:</strong>{" "}
-              {diagnostics.lastAppId
-                ? `${diagnostics.lastTitle || "App"} #${diagnostics.lastAppId} · `
-                : ""}
-              {diagnostics.lastState}
-            </div>
-            {diagnostics.lastError && (
-              <div style={{ color: "#f08a7c", marginTop: "2px" }}>
-                <strong>Error:</strong> {diagnostics.lastError}
-              </div>
-            )}
-          </div>
+          <ToggleField
+            label="Enable Library Preview"
+            description="Show store trailers and details while browsing your backlog."
+            checked={settings.enabled}
+            onChange={(enabled) => update({ enabled })}
+          />
         </PanelSectionRow>
+
+        <PanelSectionRow>
+          <DropdownItem
+            label="Trigger Mode"
+            description="Open previews on demand with a button, automatically on hover, or both."
+            layout="below"
+            childrenContainerWidth="max"
+            rgOptions={TRIGGER_MODE_OPTIONS}
+            selectedOption={settings.triggerMode}
+            onChange={(opt) =>
+              update({ triggerMode: opt.data as TriggerMode })
+            }
+          />
+        </PanelSectionRow>
+
+        {settings.triggerMode !== "auto" && (
+          <PanelSectionRow>
+            <DropdownItem
+              label="Toggle Preview Button"
+              description="Press to open instantly or close; stays open as you flick across games."
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={SHORTCUT_OPTIONS}
+              selectedOption={settings.toggleShortcut}
+              onChange={(opt) =>
+                update({ toggleShortcut: opt.data as ShortcutMode })
+              }
+            />
+          </PanelSectionRow>
+        )}
+
+        {settings.triggerMode !== "auto" &&
+          settings.toggleShortcut !== "none" && (
+            <PanelSectionRow>
+              <ToggleField
+                label="Show Subtle Preview Prompt"
+                description="Display a compact shortcut hint above the footer when a game is focused."
+                checked={settings.showTriggerPrompt}
+                onChange={(showTriggerPrompt) => update({ showTriggerPrompt })}
+              />
+            </PanelSectionRow>
+          )}
+
+        {settings.triggerMode !== "manual" && (
+          <PanelSectionRow>
+            <SliderField
+              label="Auto-Hover Delay"
+              description="How long to hold focus on the first card before opening."
+              layout="below"
+              value={settings.hoverDelayMs}
+              min={500}
+              max={3000}
+              step={250}
+              showValue
+              valueSuffix=" ms"
+              onChange={(hoverDelayMs) => update({ hoverDelayMs })}
+            />
+          </PanelSectionRow>
+        )}
 
         <PanelSectionRow>
           <ButtonItem
@@ -173,51 +213,11 @@ export const SettingsPanel: React.FC = () => {
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="General">
-        <PanelSectionRow>
-          <ToggleField
-            label="Enable Library Preview"
-            description="Expand focused game cards with store info and trailers."
-            checked={settings.enabled}
-            onChange={(enabled) => update({ enabled })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <SliderField
-            label="Hover Delay"
-            description="How long to hold focus on a card before expanding."
-            layout="below"
-            value={settings.hoverDelayMs}
-            min={500}
-            max={3000}
-            step={250}
-            showValue
-            valueSuffix=" ms"
-            onChange={(hoverDelayMs) => update({ hoverDelayMs })}
-          />
-        </PanelSectionRow>
-
+      <PanelSection title="Card Layout & Content">
         <PanelSectionRow>
           <DropdownItem
-            label="HowLongToBeat Time"
-            description="Show completion time estimates inside the preview card."
-            layout="below"
-            childrenContainerWidth="max"
-            rgOptions={HLTB_OPTIONS}
-            selectedOption={settings.hltbDisplay}
-            onChange={(opt) =>
-              update({ hltbDisplay: opt.data as HltbDisplayMode })
-            }
-          />
-        </PanelSectionRow>
-      </PanelSection>
-
-      <PanelSection title="Card Layout & Formatting">
-        <PanelSectionRow>
-          <DropdownItem
-            label="Card Position"
-            description="Anchor over the focused tile, center on screen, or pin to a corner."
+            label="Card Layout & Position"
+            description="Docked Bar stays anchored while you flick across games without covering neighbors."
             layout="below"
             childrenContainerWidth="max"
             rgOptions={POSITION_OPTIONS}
@@ -228,49 +228,81 @@ export const SettingsPanel: React.FC = () => {
           />
         </PanelSectionRow>
 
-        <PanelSectionRow>
-          <SliderField
-            label="Card Width"
-            layout="below"
-            value={settings.cardWidth}
-            min={280}
-            max={900}
-            step={20}
-            showValue
-            valueSuffix=" px"
-            onChange={(cardWidth) => update({ cardWidth })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <DropdownItem
-            label="Card Height"
-            description="Auto sizes the card to fit its content; Manual sets a fixed height."
-            layout="below"
-            childrenContainerWidth="max"
-            rgOptions={HEIGHT_MODE_OPTIONS}
-            selectedOption={settings.cardHeightMode}
-            onChange={(opt) =>
-              update({ cardHeightMode: opt.data as CardHeightMode })
-            }
-          />
-        </PanelSectionRow>
-
-        {settings.cardHeightMode === "manual" && (
+        {isDocked ? (
           <PanelSectionRow>
             <SliderField
-              label="Manual Height"
+              label="Docked Bar Width"
               layout="below"
-              value={settings.cardHeight}
-              min={240}
-              max={720}
+              value={settings.dockWidth}
+              min={560}
+              max={1160}
               step={20}
               showValue
               valueSuffix=" px"
-              onChange={(cardHeight) => update({ cardHeight })}
+              onChange={(dockWidth) => update({ dockWidth })}
             />
           </PanelSectionRow>
+        ) : (
+          <>
+            <PanelSectionRow>
+              <SliderField
+                label="Card Width"
+                layout="below"
+                value={settings.cardWidth}
+                min={280}
+                max={900}
+                step={20}
+                showValue
+                valueSuffix=" px"
+                onChange={(cardWidth) => update({ cardWidth })}
+              />
+            </PanelSectionRow>
+
+            <PanelSectionRow>
+              <DropdownItem
+                label="Card Height"
+                description="Auto sizes the card to fit its content; Manual sets a fixed height."
+                layout="below"
+                childrenContainerWidth="max"
+                rgOptions={HEIGHT_MODE_OPTIONS}
+                selectedOption={settings.cardHeightMode}
+                onChange={(opt) =>
+                  update({ cardHeightMode: opt.data as CardHeightMode })
+                }
+              />
+            </PanelSectionRow>
+
+            {settings.cardHeightMode === "manual" && (
+              <PanelSectionRow>
+                <SliderField
+                  label="Manual Height"
+                  layout="below"
+                  value={settings.cardHeight}
+                  min={240}
+                  max={720}
+                  step={20}
+                  showValue
+                  valueSuffix=" px"
+                  onChange={(cardHeight) => update({ cardHeight })}
+                />
+              </PanelSectionRow>
+            )}
+          </>
         )}
+
+        <PanelSectionRow>
+          <DropdownItem
+            label="HowLongToBeat Time"
+            description="Show completion time estimates inside the preview."
+            layout="below"
+            childrenContainerWidth="max"
+            rgOptions={HLTB_OPTIONS}
+            selectedOption={settings.hltbDisplay}
+            onChange={(opt) =>
+              update({ hltbDisplay: opt.data as HltbDisplayMode })
+            }
+          />
+        </PanelSectionRow>
 
         <PanelSectionRow>
           <SliderField
@@ -279,7 +311,7 @@ export const SettingsPanel: React.FC = () => {
             layout="below"
             value={settings.descriptionLines}
             min={0}
-            max={8}
+            max={6}
             step={1}
             showValue
             onChange={(descriptionLines) => update({ descriptionLines })}
@@ -288,25 +320,7 @@ export const SettingsPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ToggleField
-            label="Dim Background"
-            description="Add a subtle dark backdrop behind the expanded card."
-            checked={settings.dimBackground}
-            onChange={(dimBackground) => update({ dimBackground })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Show Steam Genre Tags"
-            checked={settings.showGenres}
-            onChange={(showGenres) => update({ showGenres })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
             label="Show Deck & ProtonDB Badges"
-            description="Display Steam Deck Verified/Playable and ProtonDB compatibility tiers."
             checked={settings.showCompatibilityBadges}
             onChange={(showCompatibilityBadges) =>
               update({ showCompatibilityBadges })
@@ -324,15 +338,49 @@ export const SettingsPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ToggleField
+            label="Show Library Status"
+            description="Show compact Installed / Disk Size and Playtime info inline."
+            checked={settings.showLibraryStatus}
+            onChange={(showLibraryStatus) => update({ showLibraryStatus })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
             label="Show Achievements"
-            description="Display X / Y achievements and completion percentage bar for owned games."
             checked={settings.showAchievements}
             onChange={(showAchievements) => update({ showAchievements })}
           />
         </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Steam Genre Tags"
+            checked={settings.showGenres}
+            onChange={(showGenres) => update({ showGenres })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Controller Hints"
+            description="Display compact button prompts along the bottom of the preview."
+            checked={settings.showControlHints}
+            onChange={(showControlHints) => update({ showControlHints })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Dim Background"
+            description="Add a subtle dark backdrop behind the preview."
+            checked={settings.dimBackground}
+            onChange={(dimBackground) => update({ dimBackground })}
+          />
+        </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Trailers">
+      <PanelSection title="Trailers & Media">
         <PanelSectionRow>
           <ToggleField
             label="Auto-Play Trailer"
@@ -344,35 +392,55 @@ export const SettingsPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ToggleField
-            label="Wait for Trailer Before Showing"
-            description="Pre-buffer trailer and hold card until video is ready to avoid art-to-video flicker."
-            checked={settings.waitForTrailerReady}
-            disabled={!settings.autoPlayTrailer}
-            onChange={(waitForTrailerReady) => update({ waitForTrailerReady })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Mute Trailer Audio"
-            description="Keep previews silent by default when browsing your library."
+            label="Mute Trailer by Default"
+            description="Start trailers silent; unmute live with your audio button."
             checked={settings.muteTrailer}
             disabled={!settings.autoPlayTrailer}
             onChange={(muteTrailer) => update({ muteTrailer })}
           />
         </PanelSectionRow>
 
+        {settings.autoPlayTrailer && (
+          <PanelSectionRow>
+            <SliderField
+              label="Trailer Volume"
+              description="Audio volume used when unmuted."
+              layout="below"
+              value={Math.round(settings.trailerVolume * 100)}
+              min={5}
+              max={100}
+              step={5}
+              showValue
+              valueSuffix="%"
+              onChange={(pct) => update({ trailerVolume: pct / 100 })}
+            />
+          </PanelSectionRow>
+        )}
+
         <PanelSectionRow>
           <DropdownItem
-            label="Trailer Mute Toggle Button"
-            description="Controller button to toggle trailer audio while preview is visible."
+            label="Audio Mute Toggle Button"
             layout="below"
             childrenContainerWidth="max"
             disabled={!settings.autoPlayTrailer}
-            rgOptions={MUTE_SHORTCUT_OPTIONS}
+            rgOptions={SHORTCUT_OPTIONS}
             selectedOption={settings.muteShortcut}
             onChange={(opt) =>
-              update({ muteShortcut: opt.data as MuteShortcutMode })
+              update({ muteShortcut: opt.data as ShortcutMode })
+            }
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <DropdownItem
+            label="Next Trailer / Screenshots Button"
+            description="Skip past logo intros to additional trailers or the screenshot slideshow."
+            layout="below"
+            childrenContainerWidth="max"
+            rgOptions={SHORTCUT_OPTIONS}
+            selectedOption={settings.mediaCycleShortcut}
+            onChange={(opt) =>
+              update({ mediaCycleShortcut: opt.data as ShortcutMode })
             }
           />
         </PanelSectionRow>
@@ -386,21 +454,15 @@ export const SettingsPanel: React.FC = () => {
           />
         </PanelSectionRow>
 
-        {!settings.muteTrailer && settings.autoPlayTrailer && (
-          <PanelSectionRow>
-            <SliderField
-              label="Trailer Volume"
-              layout="below"
-              value={Math.round(settings.trailerVolume * 100)}
-              min={5}
-              max={100}
-              step={5}
-              showValue
-              valueSuffix="%"
-              onChange={(pct) => update({ trailerVolume: pct / 100 })}
-            />
-          </PanelSectionRow>
-        )}
+        <PanelSectionRow>
+          <ToggleField
+            label="Wait for Trailer Before Showing"
+            description="Hold the initial hover card until video decodes (off shows poster & info immediately)."
+            checked={settings.waitForTrailerReady}
+            disabled={!settings.autoPlayTrailer}
+            onChange={(waitForTrailerReady) => update({ waitForTrailerReady })}
+          />
+        </PanelSectionRow>
 
         <PanelSectionRow>
           <SliderField
@@ -443,6 +505,14 @@ export const SettingsPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ToggleField
+            label="Show on Wishlist Browser"
+            checked={settings.showOnWishlist}
+            onChange={(showOnWishlist) => update({ showOnWishlist })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
             label="Trigger on Mouse / Trackpad Hover"
             checked={settings.triggerOnPointerHover}
             onChange={(triggerOnPointerHover) =>
@@ -452,11 +522,11 @@ export const SettingsPanel: React.FC = () => {
         </PanelSectionRow>
       </PanelSection>
 
-      <PanelSection title="Metadata Cache">
+      <PanelSection title="Cache & Diagnostics">
         <PanelSectionRow>
           <div style={{ fontSize: "12px", opacity: 0.8, padding: "4px 0" }}>
             {cacheStats
-              ? `${cacheStats.entries} cached games (${formatBytes(cacheStats.sizeBytes)})`
+              ? `${cacheStats.entries} cached entries (${formatBytes(cacheStats.sizeBytes)})`
               : "Loading cache stats..."}
           </div>
         </PanelSectionRow>
@@ -470,6 +540,59 @@ export const SettingsPanel: React.FC = () => {
             {clearing ? "Clearing Cache..." : "Clear Metadata Cache"}
           </ButtonItem>
         </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            onClick={() => setShowDiagnostics((v) => !v)}
+          >
+            {showDiagnostics ? "Hide Diagnostics" : "Show Diagnostics"}
+          </ButtonItem>
+        </PanelSectionRow>
+
+        {showDiagnostics && (
+          <PanelSectionRow>
+            <div
+              style={{
+                fontSize: "11px",
+                opacity: 0.82,
+                lineHeight: 1.45,
+                padding: "4px 0",
+                wordBreak: "break-word",
+              }}
+            >
+              <div>
+                <strong>SP Window:</strong>{" "}
+                {diagnostics.spConnected
+                  ? `Connected (${diagnostics.windowTitle || "SP"})`
+                  : "Waiting..."}
+              </div>
+              <div>
+                <strong>Renderer:</strong> {diagnostics.renderMode} ·{" "}
+                <strong>Backend:</strong> {diagnostics.backendStatus}
+              </div>
+              <div>
+                <strong>Route:</strong> {diagnostics.route || "(none)"} (
+                {diagnostics.routeAllowed ? "Allowed" : "Blocked"})
+              </div>
+              <div>
+                <strong>Focused:</strong> {diagnostics.focusedSummary}
+              </div>
+              <div>
+                <strong>State:</strong>{" "}
+                {diagnostics.lastAppId
+                  ? `${diagnostics.lastTitle || "App"} #${diagnostics.lastAppId} · `
+                  : ""}
+                {diagnostics.lastState}
+              </div>
+              {diagnostics.lastError && (
+                <div style={{ color: "#f08a7c", marginTop: "2px" }}>
+                  <strong>Error:</strong> {diagnostics.lastError}
+                </div>
+              )}
+            </div>
+          </PanelSectionRow>
+        )}
       </PanelSection>
     </div>
   );

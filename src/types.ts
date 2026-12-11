@@ -1,16 +1,26 @@
 export type TrailerResolution = 360 | 480 | 720 | 1080;
 export type HltbDisplayMode = "off" | "main" | "main_extra" | "completionist" | "all";
+export type TriggerMode = "hybrid" | "manual" | "auto";
 export type CardPositionMode =
+  | "dock_auto"
+  | "dock_bottom"
+  | "dock_top"
+  | "beside_card"
   | "over_card"
   | "center"
   | "top_right"
   | "bottom_right"
   | "bottom_center";
 export type CardHeightMode = "auto" | "manual";
-export type MuteShortcutMode = "y" | "l3" | "r3" | "none";
+export type ShortcutMode = "y" | "l3" | "r3" | "none";
+export type MuteShortcutMode = ShortcutMode;
 
 export interface PluginSettings {
   enabled: boolean;
+  triggerMode: TriggerMode;
+  toggleShortcut: ShortcutMode;
+  mediaCycleShortcut: ShortcutMode;
+  showTriggerPrompt: boolean;
   hoverDelayMs: number;
   autoPlayTrailer: boolean;
   waitForTrailerReady: boolean;
@@ -20,6 +30,8 @@ export interface PluginSettings {
   trailerVolume: number;
   showOnHome: boolean;
   showOnLibrary: boolean;
+  showOnWishlist: boolean;
+  dockWidth: number;
   cardWidth: number;
   cardHeightMode: CardHeightMode;
   cardHeight: number;
@@ -30,6 +42,8 @@ export interface PluginSettings {
   showAchievements: boolean;
   showMetacritic: boolean;
   showCompatibilityBadges: boolean;
+  showLibraryStatus: boolean;
+  showControlHints: boolean;
   triggerOnPointerHover: boolean;
   maxResolution: TrailerResolution;
   hltbDisplay: HltbDisplayMode;
@@ -37,25 +51,33 @@ export interface PluginSettings {
 
 export const DEFAULT_SETTINGS: PluginSettings = {
   enabled: true,
-  hoverDelayMs: 1500,
+  triggerMode: "hybrid",
+  toggleShortcut: "r3",
+  mediaCycleShortcut: "l3",
+  showTriggerPrompt: true,
+  hoverDelayMs: 1200,
   autoPlayTrailer: true,
-  waitForTrailerReady: true,
+  waitForTrailerReady: false,
   muteTrailer: true,
   muteShortcut: "y",
   screenshotSlideshow: true,
   trailerVolume: 0.35,
   showOnHome: true,
   showOnLibrary: true,
+  showOnWishlist: true,
+  dockWidth: 840,
   cardWidth: 380,
   cardHeightMode: "auto",
   cardHeight: 440,
-  cardPosition: "over_card",
+  cardPosition: "dock_auto",
   descriptionLines: 3,
   dimBackground: false,
   showGenres: false,
   showAchievements: true,
   showMetacritic: true,
   showCompatibilityBadges: true,
+  showLibraryStatus: true,
+  showControlHints: true,
   triggerOnPointerHover: true,
   maxResolution: 480,
   hltbDisplay: "main",
@@ -95,6 +117,7 @@ export interface GamePreviewData {
   deckCategory?: number;
   protondbTier?: string | null;
   trailer: TrailerInfo | null;
+  trailers?: TrailerInfo[];
   screenshots: string[];
   cached: boolean;
 }
@@ -119,6 +142,9 @@ export interface LocalAppOverview {
   appId: number;
   displayName: string;
   isNonSteam: boolean;
+  isInstalled?: boolean;
+  sizeOnDiskBytes?: number;
+  minutesPlayedForever?: number;
   reviewScoreDesc: string | null;
   reviewPercent: number | null;
   deckCategory?: number;
@@ -146,6 +172,13 @@ export interface CardTarget {
   cardImageUrl?: string | null;
 }
 
+export interface FocusedCardPrompt {
+  appId: number;
+  title: string | null;
+}
+
+export type DockSide = "top" | "bottom";
+
 export interface PositionedRect {
   left: number;
   top: number;
@@ -154,6 +187,8 @@ export interface PositionedRect {
   maxHeight?: number;
   originX: "left" | "center" | "right";
   originY: "top" | "center" | "bottom";
+  layoutMode: "docked" | "floating";
+  dockSide?: DockSide;
 }
 
 export interface CacheStats {

@@ -68,6 +68,11 @@ class TestParsingHelpers(unittest.TestCase):
         )
         self.assertEqual(trailer["webmUrl"], "https://example.com/2_480.webm")
 
+        all_trailers = main.extract_trailers(movies, limit=4)
+        self.assertEqual(len(all_trailers), 2)
+        self.assertEqual(all_trailers[0]["name"], "Launch Trailer")
+        self.assertEqual(all_trailers[1]["name"], "Gameplay Clip")
+
     def test_parse_steam_responses_combines_details_and_reviews(self) -> None:
         details = {
             "1245620": {
@@ -114,6 +119,7 @@ class TestParsingHelpers(unittest.TestCase):
         self.assertEqual(
             parsed["trailer"]["hlsUrl"], "https://cdn.example/master.m3u8"
         )
+        self.assertEqual(len(parsed["trailers"]), 1)
 
     def test_parse_steam_responses_supports_store_browse_reviews(self) -> None:
         details = {
@@ -171,41 +177,66 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
     async def test_settings_persistence_and_clamping(self) -> None:
         defaults = await self.plugin.get_settings()
         self.assertTrue(defaults["enabled"])
-        self.assertTrue(defaults["waitForTrailerReady"])
+        self.assertEqual(defaults["triggerMode"], "hybrid")
+        self.assertEqual(defaults["toggleShortcut"], "r3")
+        self.assertEqual(defaults["mediaCycleShortcut"], "l3")
+        self.assertTrue(defaults["showTriggerPrompt"])
+        self.assertFalse(defaults["waitForTrailerReady"])
         self.assertFalse(defaults["showGenres"])
-        self.assertEqual(defaults["hoverDelayMs"], 1500)
+        self.assertTrue(defaults["showLibraryStatus"])
+        self.assertTrue(defaults["showControlHints"])
+        self.assertTrue(defaults["showOnWishlist"])
+        self.assertEqual(defaults["cardPosition"], "dock_auto")
+        self.assertEqual(defaults["dockWidth"], 840)
+        self.assertEqual(defaults["hoverDelayMs"], 1200)
 
         saved = await self.plugin.save_settings(
             {
+                "triggerMode": "manual",
+                "toggleShortcut": "l3",
+                "mediaCycleShortcut": "r3",
+                "showTriggerPrompt": False,
                 "hoverDelayMs": 99999,
+                "dockWidth": 1500,
                 "cardWidth": 100,
                 "cardHeightMode": "manual",
                 "cardHeight": 600,
-                "cardPosition": "center",
+                "cardPosition": "beside_card",
                 "descriptionLines": 12,
                 "dimBackground": True,
                 "showGenres": True,
+                "showLibraryStatus": False,
+                "showControlHints": False,
+                "showOnWishlist": False,
                 "muteShortcut": "l3",
                 "screenshotSlideshow": False,
                 "showAchievements": False,
                 "showMetacritic": False,
                 "showCompatibilityBadges": False,
                 "autoPlayTrailer": False,
-                "waitForTrailerReady": False,
+                "waitForTrailerReady": True,
                 "maxResolution": 720,
             }
         )
-        self.assertFalse(saved["waitForTrailerReady"])
+        self.assertEqual(saved["triggerMode"], "manual")
+        self.assertEqual(saved["toggleShortcut"], "l3")
+        self.assertEqual(saved["mediaCycleShortcut"], "r3")
+        self.assertFalse(saved["showTriggerPrompt"])
+        self.assertTrue(saved["waitForTrailerReady"])
         self.assertEqual(saved["muteShortcut"], "l3")
         self.assertFalse(saved["screenshotSlideshow"])
         self.assertFalse(saved["showAchievements"])
         self.assertFalse(saved["showMetacritic"])
         self.assertFalse(saved["showCompatibilityBadges"])
+        self.assertFalse(saved["showLibraryStatus"])
+        self.assertFalse(saved["showControlHints"])
+        self.assertFalse(saved["showOnWishlist"])
         self.assertEqual(saved["hoverDelayMs"], 5000)
+        self.assertEqual(saved["dockWidth"], 1160)
         self.assertEqual(saved["cardWidth"], 280)
         self.assertEqual(saved["cardHeightMode"], "manual")
         self.assertEqual(saved["cardHeight"], 600)
-        self.assertEqual(saved["cardPosition"], "center")
+        self.assertEqual(saved["cardPosition"], "beside_card")
         self.assertEqual(saved["descriptionLines"], 8)
         self.assertTrue(saved["dimBackground"])
         self.assertTrue(saved["showGenres"])
@@ -213,15 +244,23 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["maxResolution"], 720)
 
         wide = await self.plugin.save_settings({
+            "triggerMode": "invalid",
+            "toggleShortcut": "invalid",
+            "mediaCycleShortcut": "invalid",
+            "dockWidth": 100,
             "cardWidth": 880,
             "cardHeightMode": "invalid",
             "cardHeight": 50,
             "cardPosition": "invalid",
         })
+        self.assertEqual(wide["triggerMode"], "hybrid")
+        self.assertEqual(wide["toggleShortcut"], "r3")
+        self.assertEqual(wide["mediaCycleShortcut"], "l3")
+        self.assertEqual(wide["dockWidth"], 560)
         self.assertEqual(wide["cardWidth"], 880)
         self.assertEqual(wide["cardHeightMode"], "auto")
         self.assertEqual(wide["cardHeight"], 240)
-        self.assertEqual(wide["cardPosition"], "over_card")
+        self.assertEqual(wide["cardPosition"], "dock_auto")
 
         # Reload into a fresh Plugin instance to verify disk persistence
         reloaded_plugin = main.Plugin()
@@ -231,6 +270,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reloaded["hoverDelayMs"], 5000)
             self.assertEqual(reloaded["maxResolution"], 720)
             self.assertEqual(reloaded["cardWidth"], 880)
+            self.assertEqual(reloaded["dockWidth"], 560)
             self.assertTrue(reloaded["dimBackground"])
             self.assertTrue(reloaded["showGenres"])
         finally:

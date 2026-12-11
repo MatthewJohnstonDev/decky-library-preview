@@ -25,35 +25,55 @@ RATE_LIMIT_COOLDOWN_SECONDS = 120        # 2 minutes
 HLTB_CONFIG_TTL_SECONDS = 3600           # 1 hour
 HLTB_TOKEN_TTL_SECONDS = 600             # 10 minutes
 REQUEST_TIMEOUT_SECONDS = 8
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 5
 HLTB_CACHE_SCHEMA_VERSION = 2
 
 HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
-CARD_POSITIONS = ("over_card", "center", "top_right", "bottom_right", "bottom_center")
+TRIGGER_MODES = ("hybrid", "manual", "auto")
+CARD_POSITIONS = (
+    "dock_auto",
+    "dock_bottom",
+    "dock_top",
+    "beside_card",
+    "over_card",
+    "center",
+    "top_right",
+    "bottom_right",
+    "bottom_center",
+)
 CARD_HEIGHT_MODES = ("auto", "manual")
-MUTE_SHORTCUTS = ("y", "l3", "r3", "none")
+SHORTCUT_MODES = ("y", "l3", "r3", "none")
+MUTE_SHORTCUTS = SHORTCUT_MODES
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "enabled": True,
-    "hoverDelayMs": 1500,
+    "triggerMode": "hybrid",
+    "toggleShortcut": "r3",
+    "mediaCycleShortcut": "l3",
+    "showTriggerPrompt": True,
+    "hoverDelayMs": 1200,
     "autoPlayTrailer": True,
-    "waitForTrailerReady": True,
+    "waitForTrailerReady": False,
     "muteTrailer": True,
     "muteShortcut": "y",
     "screenshotSlideshow": True,
     "trailerVolume": 0.35,
     "showOnHome": True,
     "showOnLibrary": True,
+    "showOnWishlist": True,
+    "dockWidth": 840,
     "cardWidth": 380,
     "cardHeightMode": "auto",
     "cardHeight": 440,
-    "cardPosition": "over_card",
+    "cardPosition": "dock_auto",
     "descriptionLines": 3,
     "dimBackground": False,
     "showGenres": False,
     "showAchievements": True,
     "showMetacritic": True,
     "showCompatibilityBadges": True,
+    "showLibraryStatus": True,
+    "showControlHints": True,
     "triggerOnPointerHover": True,
     "maxResolution": 480,
     "hltbDisplay": "main",
@@ -198,16 +218,17 @@ def extract_release_year(release_date_obj: Any) -> Optional[str]:
     return match.group(0) if match else date_str
 
 
-def extract_best_trailer(movies: Any) -> Optional[Dict[str, Optional[str]]]:
-    """Select the primary trailer (preferring highlight=True) and normalize URLs."""
+def extract_trailers(movies: Any, limit: int = 4) -> List[Dict[str, Optional[str]]]:
+    """Extract up to `limit` playable trailers (preferring highlight=True first)."""
     if not isinstance(movies, list) or not movies:
-        return None
+        return []
 
     sorted_movies = sorted(
         (m for m in movies if isinstance(m, dict)),
         key=lambda m: 0 if m.get("highlight") else 1,
     )
 
+    trailers: List[Dict[str, Optional[str]]] = []
     for movie in sorted_movies:
         mp4 = movie.get("mp4") if isinstance(movie.get("mp4"), dict) else {}
         webm = movie.get("webm") if isinstance(movie.get("webm"), dict) else {}
@@ -218,15 +239,25 @@ def extract_best_trailer(movies: Any) -> Optional[Dict[str, Optional[str]]]:
         webm_url = webm.get("480") or webm.get("max") or None
 
         if any((hls_url, mp4_url, webm_url)):
-            return {
-                "name": str(movie.get("name") or ""),
-                "thumbnail": movie.get("thumbnail") or None,
-                "hlsUrl": hls_url,
-                "dashUrl": dash_url,
-                "mp4Url": mp4_url,
-                "webmUrl": webm_url,
-            }
-    return None
+            trailers.append(
+                {
+                    "name": str(movie.get("name") or ""),
+                    "thumbnail": movie.get("thumbnail") or None,
+                    "hlsUrl": hls_url,
+                    "dashUrl": dash_url,
+                    "mp4Url": mp4_url,
+                    "webmUrl": webm_url,
+                }
+            )
+            if len(trailers) >= limit:
+                break
+    return trailers
+
+
+def extract_best_trailer(movies: Any) -> Optional[Dict[str, Optional[str]]]:
+    """Select the primary trailer (preferring highlight=True) and normalize URLs."""
+    trailers = extract_trailers(movies, limit=1)
+    return trailers[0] if trailers else None
 
 
 PROTONDB_TIERS = ("platinum", "gold", "silver", "bronze", "borked", "native")
@@ -271,6 +302,7 @@ def parse_steam_responses(
             "deckCategory": 0,
             "protondbTier": protondb_tier,
             "trailer": None,
+            "trailers": [],
             "screenshots": [],
             "cached": False,
         }
@@ -294,7 +326,7 @@ def parse_steam_responses(
     ][:2]
 
     screenshots: List[str] = []
-    for shot in (data.get("screenshots") or [])[:4]:
+    for shot in (data.get("screenshots") or [])[:6]:
         if isinstance(shot, dict):
             url = shot.get("path_thumbnail") or shot.get("path_full")
             if url:
@@ -358,6 +390,8 @@ def parse_steam_responses(
         if isinstance(recs, dict) and isinstance(recs.get("total"), int):
             total_reviews = max(0, int(recs["total"]))
 
+    trailers = extract_trailers(data.get("movies"), limit=4)
+
     return {
         "appId": app_id,
         "status": "ok",
@@ -374,7 +408,8 @@ def parse_steam_responses(
         "totalReviews": total_reviews,
         "deckCategory": deck_category,
         "protondbTier": protondb_tier,
-        "trailer": extract_best_trailer(data.get("movies")),
+        "trailer": trailers[0] if trailers else None,
+        "trailers": trailers,
         "screenshots": screenshots,
         "cached": False,
     }
@@ -512,6 +547,17 @@ class Plugin:
 
         if "enabled" in new_settings:
             merged["enabled"] = bool(new_settings["enabled"])
+        if "triggerMode" in new_settings:
+            tm = str(new_settings["triggerMode"])
+            merged["triggerMode"] = tm if tm in TRIGGER_MODES else "hybrid"
+        if "toggleShortcut" in new_settings:
+            ts = str(new_settings["toggleShortcut"])
+            merged["toggleShortcut"] = ts if ts in SHORTCUT_MODES else "r3"
+        if "mediaCycleShortcut" in new_settings:
+            mcs = str(new_settings["mediaCycleShortcut"])
+            merged["mediaCycleShortcut"] = mcs if mcs in SHORTCUT_MODES else "l3"
+        if "showTriggerPrompt" in new_settings:
+            merged["showTriggerPrompt"] = bool(new_settings["showTriggerPrompt"])
         if "hoverDelayMs" in new_settings:
             merged["hoverDelayMs"] = max(300, min(5000, int(new_settings["hoverDelayMs"])))
         if "autoPlayTrailer" in new_settings:
@@ -526,6 +572,10 @@ class Plugin:
             merged["showOnHome"] = bool(new_settings["showOnHome"])
         if "showOnLibrary" in new_settings:
             merged["showOnLibrary"] = bool(new_settings["showOnLibrary"])
+        if "showOnWishlist" in new_settings:
+            merged["showOnWishlist"] = bool(new_settings["showOnWishlist"])
+        if "dockWidth" in new_settings:
+            merged["dockWidth"] = max(560, min(1160, int(new_settings["dockWidth"])))
         if "cardWidth" in new_settings:
             merged["cardWidth"] = max(280, min(900, int(new_settings["cardWidth"])))
         if "cardHeightMode" in new_settings:
@@ -535,7 +585,7 @@ class Plugin:
             merged["cardHeight"] = max(240, min(720, int(new_settings["cardHeight"])))
         if "cardPosition" in new_settings:
             pos = str(new_settings["cardPosition"])
-            merged["cardPosition"] = pos if pos in CARD_POSITIONS else "over_card"
+            merged["cardPosition"] = pos if pos in CARD_POSITIONS else "dock_auto"
         if "descriptionLines" in new_settings:
             merged["descriptionLines"] = max(0, min(8, int(new_settings["descriptionLines"])))
         if "dimBackground" in new_settings:
@@ -553,6 +603,10 @@ class Plugin:
             merged["showMetacritic"] = bool(new_settings["showMetacritic"])
         if "showCompatibilityBadges" in new_settings:
             merged["showCompatibilityBadges"] = bool(new_settings["showCompatibilityBadges"])
+        if "showLibraryStatus" in new_settings:
+            merged["showLibraryStatus"] = bool(new_settings["showLibraryStatus"])
+        if "showControlHints" in new_settings:
+            merged["showControlHints"] = bool(new_settings["showControlHints"])
         if "triggerOnPointerHover" in new_settings:
             merged["triggerOnPointerHover"] = bool(new_settings["triggerOnPointerHover"])
         if "maxResolution" in new_settings:
@@ -739,7 +793,10 @@ class Plugin:
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
+                "deckCategory": 0,
+                "protondbTier": None,
                 "trailer": None,
+                "trailers": [],
                 "screenshots": [],
                 "cached": False,
             }
@@ -773,7 +830,10 @@ class Plugin:
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
+                "deckCategory": 0,
+                "protondbTier": None,
                 "trailer": None,
+                "trailers": [],
                 "screenshots": [],
                 "cached": False,
             }
@@ -796,7 +856,10 @@ class Plugin:
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
+                "deckCategory": 0,
+                "protondbTier": None,
                 "trailer": None,
+                "trailers": [],
                 "screenshots": [],
                 "cached": False,
             }
@@ -829,7 +892,10 @@ class Plugin:
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
+                "deckCategory": 0,
+                "protondbTier": None,
                 "trailer": None,
+                "trailers": [],
                 "screenshots": [],
                 "cached": False,
             }
@@ -1174,6 +1240,10 @@ class Plugin:
                     self._db_conn.execute("DELETE FROM game_previews")
                     self._db_conn.execute("DELETE FROM hltb_cache")
                     self._db_conn.commit()
+                    try:
+                        self._db_conn.execute("VACUUM")
+                    except Exception:
+                        pass
             return True
         except Exception as exc:
             decky.logger.error(f"Failed to clear preview cache: {exc}")

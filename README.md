@@ -1,15 +1,21 @@
 # Library Preview (Decky Loader Plugin)
 
-A Decky Loader plugin for SteamOS and Steam Big Picture Mode. Hover over or focus a game on Home, in the Library, or on the Wishlist to see its trailer or screenshot slideshow alongside Steam reviews, Metacritic, Steam Deck and ProtonDB compatibility, HowLongToBeat times, achievement progress, and a short description.
+A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Open a sleek **Docked Wide Preview Bar** (or floating card) on Home, in the Library, or on Wishlist Browser to flick rapidly through games and see their trailers or screenshots alongside Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, compact library status, achievements, and short store descriptions.
 
 ## Features
 
-- **Gamepad & Pointer Aware**: Triggers after resting focus (`.gpfocus`) or mouse/trackpad hover on a game card, suppresses automatic popups on the card already focused at startup until you interact or move focus, and dismisses cleanly on D-pad navigation, scrolling, or opening side menus.
-- **Pre-Buffered Trailers + Mute Toggle (`hls.js` + MP4/WebM)**: Pre-buffers trailers silently during your hover delay and waits until the video frame is ready before revealing the card (eliminating art-to-video flicker), with a configurable controller shortcut (`Y`, `L3`, `R3`) to mute/unmute audio live.
-- **Screenshot Slideshow Fallback**: Automatically cycles Steam store screenshots whenever a game has no playable trailer (or when trailers are disabled).
-- **Steam Deck Verified + ProtonDB Badges**: Displays Valve's Steam Deck compatibility (`Verified` / `Playable` / `Unsupported`) alongside community ProtonDB tiers (`Platinum` → `Borked` / `Native`).
-- **Achievement Counter**: Shows `X / Y Achievements` with a percentage and progress bar (gold at 100%).
-- **Flexible Card Layout & Toggleable Elements**: Customize position (`Over Card`, `Center`, `Top Right`, `Bottom Right`, `Bottom Center`), width (`280–900 px`), height (`Auto` / `Manual`), description lines, dimmed backdrop, and toggle Achievements, Metacritic, Compatibility badges, or Steam genre tags. Genre tags are off by default.
+- **Docked Wide Preview Bar (Auto Top / Bottom Flip)**: Renders a landscape preview bar with a 16:9 trailer on the left and clean store summary on the right. Automatically docks at the bottom when your cursor is in the upper half of the screen and flips smoothly to the top when you scroll down—never covering the game tile you're on. Classic floating modes (`Beside Focused Card`, `Over Focused Card`, `Center`, corners) are also included.
+- **Sticky Backlog Browse Session + Instant Shortcut (`R3`)**:
+  - Choose between **Shortcut + Auto-Hover**, **Press Shortcut Only (On-Demand)**, or **Auto-Hover Only**.
+  - Press **`R3`** (configurable) on any focused game to open or close the preview instantly—with an optional subtle prompt pill above Steam's footer bar.
+  - Once open, **D-pad flicking keeps the dock anchored and updates smoothly in place** (~180 ms debounce) so you can scan through dozens of backlog games without waiting on a hover timer every time.
+- **Trailers, Multi-Trailer & Screenshot Cycling (`L3`) + Audio Toggle (`Y`)**:
+  - Streams HLS / MP4 / WebM trailers with smooth crossfade over instant header artwork and auto-fading status badges.
+  - Press **`L3`** (configurable) to skip past logo intros to additional trailers or the screenshot slideshow, and **`Y`** to mute/unmute live (with persistent volume control).
+- **Clean Scannable Metadata**:
+  - **Steam Deck Verified + ProtonDB** compatibility badges on the media frame.
+  - **Single inline stat strip** combining Steam Reviews, Metacritic, HowLongToBeat times, and optional local Library Status (`Installed · 18 GB`, `Unplayed`, or playtime).
+  - Compact **Achievement Progress Bar** (gold at 100%) and optional subtle **Controller Hints** footer.
 
 ## Installation on Steam Deck
 

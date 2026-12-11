@@ -5,6 +5,7 @@ import {
   previewController,
   type PreviewOverlayState,
 } from "../previewController";
+import { getShortcutLabel } from "../utils/reviewHelpers";
 import { PreviewCard } from "./PreviewCard";
 
 interface ErrorBoundaryState {
@@ -50,41 +51,72 @@ function useControllerState(): PreviewOverlayState {
   return state;
 }
 
+const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => {
+  if (!state.settings.enabled) {
+    return null;
+  }
+
+  if (state.activeTarget) {
+    return (
+      <PreviewErrorBoundary>
+        <PreviewCard
+          target={state.activeTarget}
+          viewport={state.viewport}
+          preview={state.activePreview}
+          localOverview={state.activeLocalOverview}
+          hltb={state.activeHltb}
+          achievements={state.activeAchievements}
+          minHoverElapsed={state.activeMinHoverElapsed}
+          sessionOpen={state.sessionOpen}
+          trailerMutedOverride={state.activeTrailerMuted}
+          mediaCycleIndex={state.activeMediaCycleIndex}
+          previousDockSide={state.activeDockSide}
+          settings={state.settings}
+          onRevealedChange={(rev) => {
+            if (state.activeTarget) {
+              previewController.setCardRevealed(state.activeTarget.appId, rev);
+            }
+          }}
+          onDockSideChange={(side) => {
+            previewController.setDockSide(side);
+          }}
+        />
+      </PreviewErrorBoundary>
+    );
+  }
+
+  const toggleLabel = getShortcutLabel(state.settings.toggleShortcut);
+  if (
+    state.focusedPrompt &&
+    state.settings.showTriggerPrompt &&
+    state.settings.triggerMode !== "auto" &&
+    toggleLabel
+  ) {
+    return (
+      <div className="dlp-prompt-pill" aria-hidden="true">
+        <span className="dlp-badge-key">{toggleLabel}</span>
+        <span>Preview</span>
+        {state.focusedPrompt.title && (
+          <span className="dlp-prompt-title">· {state.focusedPrompt.title}</span>
+        )}
+      </div>
+    );
+  }
+
+  return null;
+};
+
 /**
  * Direct overlay component used by the fallback ReactDOM.render path inside #decky-library-preview-root.
  */
 export const PreviewOverlay: React.FC = () => {
   const state = useControllerState();
-
-  if (!state.activeTarget || !state.settings.enabled) {
-    return null;
-  }
-
-  return (
-    <PreviewErrorBoundary>
-      <PreviewCard
-        target={state.activeTarget}
-        viewport={state.viewport}
-        preview={state.activePreview}
-        localOverview={state.activeLocalOverview}
-        hltb={state.activeHltb}
-        achievements={state.activeAchievements}
-        minHoverElapsed={state.activeMinHoverElapsed}
-        trailerMutedOverride={state.activeTrailerMuted}
-        settings={state.settings}
-        onRevealedChange={(rev) => {
-          if (state.activeTarget) {
-            previewController.setCardRevealed(state.activeTarget.appId, rev);
-          }
-        }}
-      />
-    </PreviewErrorBoundary>
-  );
+  return <OverlayContent state={state} />;
 };
 
 /**
  * Global component registered via routerHook.addGlobalComponent.
- * Portals the PreviewCard into the SP document body without taking focus.
+ * Portals the PreviewCard (or subtle trigger prompt) into the SP document body without taking focus.
  */
 export const LibraryPreviewHost: React.FC = () => {
   const state = useControllerState();
@@ -101,29 +133,9 @@ export const LibraryPreviewHost: React.FC = () => {
     };
   }, []);
 
-  if (!state.portalContainer || !state.activeTarget || !state.settings.enabled) {
+  if (!state.portalContainer) {
     return null;
   }
 
-  return createPortal(
-    <PreviewErrorBoundary>
-      <PreviewCard
-        target={state.activeTarget}
-        viewport={state.viewport}
-        preview={state.activePreview}
-        localOverview={state.activeLocalOverview}
-        hltb={state.activeHltb}
-        achievements={state.activeAchievements}
-        minHoverElapsed={state.activeMinHoverElapsed}
-        trailerMutedOverride={state.activeTrailerMuted}
-        settings={state.settings}
-        onRevealedChange={(rev) => {
-          if (state.activeTarget) {
-            previewController.setCardRevealed(state.activeTarget.appId, rev);
-          }
-        }}
-      />
-    </PreviewErrorBoundary>,
-    state.portalContainer
-  );
+  return createPortal(<OverlayContent state={state} />, state.portalContainer);
 };

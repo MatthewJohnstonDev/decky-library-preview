@@ -1,7 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { computePreviewPosition } from "../src/utils/positioning.ts";
+import {
+  computePreviewPosition,
+  isDockedPosition,
+  resolveDockSide,
+} from "../src/utils/positioning.ts";
 import {
   extractAppIdFromCard,
   extractAppIdFromImageUrl,
@@ -15,12 +19,17 @@ import {
   computePreloadDelayMs,
   computeVideoPrebufferDelayMs,
   formatAchievementSummary,
+  formatDiskSizeCompact,
   formatHltbDisplay,
   formatHltbHours,
+  formatLibraryStatusLabel,
+  formatPlaytimeCompact,
   getDeckBadgeInfo,
   getMuteShortcutButtonCode,
   getMuteShortcutLabel,
   getProtonDbBadgeInfo,
+  getShortcutButtonCode,
+  getShortcutLabel,
   mapSteamReviewScoreToDesc,
 } from "../src/utils/reviewHelpers.ts";
 import { AsyncLruCache } from "../src/utils/memoryCache.ts";
@@ -456,4 +465,105 @@ test("clampMediaAspectRatio and computeMediaAspectRatio match trailer aspect rat
   assert.ok(Math.abs(computeMediaAspectRatio(1920, 800) - 2.4) < 0.001);
   assert.equal(computeMediaAspectRatio(0, 0), 16 / 9);
   assert.equal(computeMediaAspectRatio(16, 16), 16 / 9);
+});
+
+test("Docked bar positioning auto-flips top/bottom with hysteresis and supports beside_card", () => {
+  const viewport = { width: 1280, height: 800 };
+
+  assert.equal(isDockedPosition("dock_auto"), true);
+  assert.equal(isDockedPosition("dock_bottom"), true);
+  assert.equal(isDockedPosition("dock_top"), true);
+  assert.equal(isDockedPosition("beside_card"), false);
+  assert.equal(isDockedPosition("over_card"), false);
+
+  // Upper-row card docks cleanly at the bottom
+  const upperCard = { left: 100, top: 90, width: 180, height: 260, right: 280, bottom: 350 };
+  const dockedBottom = computePreviewPosition(upperCard, viewport, {
+    cardWidth: 380,
+    dockWidth: 840,
+    position: "dock_auto",
+  });
+  assert.equal(dockedBottom.layoutMode, "docked");
+  assert.equal(dockedBottom.dockSide, "bottom");
+  assert.equal(dockedBottom.width, 840);
+  assert.equal(dockedBottom.left, (1280 - 840) / 2);
+  assert.ok(dockedBottom.top > upperCard.bottom);
+
+  // Lower-row card flips dock cleanly to the top so it never covers the card
+  const lowerCard = { left: 100, top: 470, width: 180, height: 260, right: 280, bottom: 730 };
+  const dockedTop = computePreviewPosition(lowerCard, viewport, {
+    cardWidth: 380,
+    dockWidth: 840,
+    position: "dock_auto",
+    previousDockSide: "bottom",
+  });
+  assert.equal(dockedTop.layoutMode, "docked");
+  assert.equal(dockedTop.dockSide, "top");
+  assert.equal(dockedTop.top, 54);
+
+  // Hysteresis keeps the previous side when card is safely in the middle band
+  const middleCard = { left: 100, top: 300, width: 180, height: 200, right: 280, bottom: 500 };
+  assert.equal(
+    resolveDockSide(middleCard, viewport, 220, "dock_auto", "bottom"),
+    "bottom"
+  );
+  assert.equal(
+    resolveDockSide(middleCard, viewport, 220, "dock_auto", "top"),
+    "top"
+  );
+
+  // Beside-card places card to the right when space permits, or left near the right edge
+  const besideRight = computePreviewPosition(upperCard, viewport, {
+    cardWidth: 380,
+    position: "beside_card",
+  });
+  assert.equal(besideRight.layoutMode, "floating");
+  assert.equal(besideRight.originX, "left");
+  assert.equal(besideRight.left, upperCard.right + 14);
+
+  const farRightCard = { left: 1040, top: 120, width: 180, height: 260, right: 1220, bottom: 380 };
+  const besideLeft = computePreviewPosition(farRightCard, viewport, {
+    cardWidth: 380,
+    position: "beside_card",
+  });
+  assert.equal(besideLeft.originX, "right");
+  assert.equal(besideLeft.left, farRightCard.left - 14 - 380);
+});
+
+test("Library status and generic shortcut helpers format cleanly", () => {
+  assert.equal(getShortcutButtonCode("r3"), 16);
+  assert.equal(getShortcutLabel("r3"), "R3");
+  assert.equal(formatPlaytimeCompact(0), null);
+  assert.equal(formatPlaytimeCompact(35), "35m played");
+  assert.equal(formatPlaytimeCompact(150), "2.5h played");
+  assert.equal(formatDiskSizeCompact(18.5 * 1024 * 1024 * 1024), "18.5 GB");
+
+  assert.equal(
+    formatLibraryStatusLabel({
+      appId: 413150,
+      displayName: "Stardew Valley",
+      isNonSteam: false,
+      isInstalled: true,
+      sizeOnDiskBytes: 640 * 1024 * 1024,
+      minutesPlayedForever: 0,
+      reviewScoreDesc: null,
+      reviewPercent: null,
+      artworkCandidates: [],
+    }),
+    "Installed · 640 MB · Unplayed"
+  );
+  assert.equal(
+    formatLibraryStatusLabel({
+      appId: 1245620,
+      displayName: "Elden Ring",
+      isNonSteam: false,
+      isInstalled: false,
+      sizeOnDiskBytes: 0,
+      minutesPlayedForever: 630,
+      reviewScoreDesc: null,
+      reviewPercent: null,
+      artworkCandidates: [],
+    }),
+    "10.5h played"
+  );
 });
