@@ -66,35 +66,19 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
           localOverview={state.activeLocalOverview}
           hltb={state.activeHltb}
           achievements={state.activeAchievements}
-          minHoverElapsed={state.activeMinHoverElapsed}
-          sessionOpen={state.sessionOpen}
           trailerMutedOverride={state.activeTrailerMuted}
           mediaCycleIndex={state.activeMediaCycleIndex}
-          previousDockSide={state.activeDockSide}
           chromeHeaderHeight={state.chromeHeaderHeight}
           chromeFooterHeight={state.chromeFooterHeight}
           footerHintsSlot={state.footerHintsSlot}
           settings={state.settings}
-          onRevealedChange={(rev) => {
-            if (state.activeTarget) {
-              previewController.setCardRevealed(state.activeTarget.appId, rev);
-            }
-          }}
-          onDockSideChange={(side) => {
-            previewController.setDockSide(side);
-          }}
         />
       </PreviewErrorBoundary>
     );
   }
 
   const toggleLabel = getShortcutLabel(state.settings.toggleShortcut);
-  if (
-    state.focusedPrompt &&
-    state.settings.showTriggerPrompt &&
-    state.settings.triggerMode !== "auto" &&
-    toggleLabel
-  ) {
+  if (state.focusedPrompt && state.settings.showTriggerPrompt && toggleLabel) {
     if (state.footerHintsSlot) {
       return (
         <div
@@ -139,7 +123,7 @@ export const PreviewOverlay: React.FC = () => {
 
 /**
  * Global component registered via routerHook.addGlobalComponent.
- * Portals the PreviewCard (or subtle trigger prompt) into the SP document body without taking focus.
+ * Portals the Split-Screen Inspector (or footer shortcut prompt) into the SP document body without taking focus.
  */
 export const LibraryPreviewHost: React.FC = () => {
   const state = useControllerState();

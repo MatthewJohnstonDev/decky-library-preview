@@ -182,37 +182,27 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
     async def test_settings_persistence_and_clamping(self) -> None:
         defaults = await self.plugin.get_settings()
         self.assertTrue(defaults["enabled"])
-        self.assertEqual(defaults["settingsVersion"], 4)
-        self.assertEqual(defaults["triggerMode"], "manual")
+        self.assertEqual(defaults["settingsVersion"], 5)
         self.assertEqual(defaults["toggleShortcut"], "r3")
         self.assertEqual(defaults["mediaCycleShortcut"], "l3")
         self.assertTrue(defaults["showTriggerPrompt"])
-        self.assertFalse(defaults["waitForTrailerReady"])
+        self.assertTrue(defaults["showDescription"])
         self.assertFalse(defaults["showGenres"])
         self.assertTrue(defaults["showLibraryStatus"])
         self.assertTrue(defaults["showControlHints"])
         self.assertTrue(defaults["showOnWishlist"])
-        self.assertEqual(defaults["cardPosition"], "split_right")
         self.assertEqual(defaults["splitWidth"], 380)
-        self.assertEqual(defaults["dockWidth"], 840)
-        self.assertEqual(defaults["descriptionLines"], 5)
-        self.assertEqual(defaults["hoverDelayMs"], 1200)
+        self.assertNotIn("triggerMode", defaults)
+        self.assertNotIn("cardPosition", defaults)
+        self.assertNotIn("hoverDelayMs", defaults)
 
         saved = await self.plugin.save_settings(
             {
-                "triggerMode": "hybrid",
                 "toggleShortcut": "l3",
                 "mediaCycleShortcut": "r3",
                 "showTriggerPrompt": False,
-                "hoverDelayMs": 99999,
                 "splitWidth": 900,
-                "dockWidth": 1500,
-                "cardWidth": 100,
-                "cardHeightMode": "manual",
-                "cardHeight": 600,
-                "cardPosition": "beside_card",
-                "descriptionLines": 12,
-                "dimBackground": True,
+                "showDescription": False,
                 "showGenres": True,
                 "showLibraryStatus": False,
                 "showControlHints": False,
@@ -223,15 +213,12 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
                 "showMetacritic": False,
                 "showCompatibilityBadges": False,
                 "autoPlayTrailer": False,
-                "waitForTrailerReady": True,
                 "maxResolution": 720,
             }
         )
-        self.assertEqual(saved["triggerMode"], "hybrid")
         self.assertEqual(saved["toggleShortcut"], "l3")
         self.assertEqual(saved["mediaCycleShortcut"], "r3")
         self.assertFalse(saved["showTriggerPrompt"])
-        self.assertTrue(saved["waitForTrailerReady"])
         self.assertEqual(saved["muteShortcut"], "l3")
         self.assertFalse(saved["screenshotSlideshow"])
         self.assertFalse(saved["showAchievements"])
@@ -240,112 +227,66 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(saved["showLibraryStatus"])
         self.assertFalse(saved["showControlHints"])
         self.assertFalse(saved["showOnWishlist"])
-        self.assertEqual(saved["hoverDelayMs"], 5000)
         self.assertEqual(saved["splitWidth"], 560)
-        self.assertEqual(saved["dockWidth"], 1160)
-        self.assertEqual(saved["cardWidth"], 280)
-        self.assertEqual(saved["cardHeightMode"], "manual")
-        self.assertEqual(saved["cardHeight"], 600)
-        self.assertEqual(saved["cardPosition"], "beside_card")
-        self.assertEqual(saved["descriptionLines"], 8)
-        self.assertTrue(saved["dimBackground"])
+        self.assertFalse(saved["showDescription"])
         self.assertTrue(saved["showGenres"])
         self.assertFalse(saved["autoPlayTrailer"])
         self.assertEqual(saved["maxResolution"], 720)
 
-        wide = await self.plugin.save_settings({
-            "triggerMode": "invalid",
-            "toggleShortcut": "invalid",
+        # Invalid or 'none' toggleShortcut falls back to 'r3' since shortcut is the only trigger
+        clamped = await self.plugin.save_settings({
+            "toggleShortcut": "none",
             "mediaCycleShortcut": "invalid",
             "splitWidth": 100,
-            "dockWidth": 100,
-            "cardWidth": 880,
-            "cardHeightMode": "invalid",
-            "cardHeight": 50,
-            "cardPosition": "invalid",
         })
-        self.assertEqual(wide["triggerMode"], "manual")
-        self.assertEqual(wide["toggleShortcut"], "r3")
-        self.assertEqual(wide["mediaCycleShortcut"], "l3")
-        self.assertEqual(wide["splitWidth"], 280)
-        self.assertEqual(wide["dockWidth"], 560)
-        self.assertEqual(wide["cardWidth"], 880)
-        self.assertEqual(wide["cardHeightMode"], "auto")
-        self.assertEqual(wide["cardHeight"], 240)
-        self.assertEqual(wide["cardPosition"], "split_right")
+        self.assertEqual(clamped["toggleShortcut"], "r3")
+        self.assertEqual(clamped["mediaCycleShortcut"], "l3")
+        self.assertEqual(clamped["splitWidth"], 280)
 
         # Reload into a fresh Plugin instance to verify disk persistence
         reloaded_plugin = main.Plugin()
         await reloaded_plugin._main()
         try:
             reloaded = await reloaded_plugin.get_settings()
-            self.assertEqual(reloaded["hoverDelayMs"], 5000)
             self.assertEqual(reloaded["maxResolution"], 720)
-            self.assertEqual(reloaded["cardWidth"], 880)
             self.assertEqual(reloaded["splitWidth"], 280)
-            self.assertEqual(reloaded["dockWidth"], 560)
-            self.assertTrue(reloaded["dimBackground"])
+            self.assertFalse(reloaded["showDescription"])
             self.assertTrue(reloaded["showGenres"])
         finally:
             await reloaded_plugin._unload()
 
-    async def test_legacy_v1_settings_migrate_once_to_split_right(self) -> None:
-        # Write a legacy v1.1.6 settings.json (no settingsVersion)
+    async def test_legacy_settings_migrate_cleanly_to_v5(self) -> None:
+        # Legacy v1/v3 settings with descriptionLines=0 and toggleShortcut="none"
         self.plugin.settings_file.write_text(
-            '{"enabled": true, "cardPosition": "over_card", "waitForTrailerReady": true, "hoverDelayMs": 1500, "descriptionLines": 3}',
+            '{"settingsVersion": 3, "enabled": true, "cardPosition": "over_card", "splitWidth": 460, "descriptionLines": 0, "toggleShortcut": "none"}',
             encoding="utf-8",
         )
         migrated_plugin = main.Plugin()
         await migrated_plugin._main()
         try:
             s = await migrated_plugin.get_settings()
-            self.assertEqual(s["settingsVersion"], 4)
-            self.assertEqual(s["cardPosition"], "split_right")
+            self.assertEqual(s["settingsVersion"], 5)
             self.assertEqual(s["splitWidth"], 380)
-            self.assertEqual(s["triggerMode"], "manual")
-            self.assertFalse(s["waitForTrailerReady"])
-            self.assertEqual(s["hoverDelayMs"], 1200)
-            self.assertEqual(s["descriptionLines"], 5)
-
-            # Once on v4, explicitly choosing over_card again is preserved across restarts
-            await migrated_plugin.save_settings({"cardPosition": "over_card"})
+            self.assertFalse(s["showDescription"])
+            self.assertEqual(s["toggleShortcut"], "r3")
+            self.assertNotIn("cardPosition", s)
+            self.assertNotIn("descriptionLines", s)
         finally:
             await migrated_plugin._unload()
 
-        second_plugin = main.Plugin()
-        await second_plugin._main()
-        try:
-            s2 = await second_plugin.get_settings()
-            self.assertEqual(s2["settingsVersion"], 4)
-            self.assertEqual(s2["cardPosition"], "over_card")
-        finally:
-            await second_plugin._unload()
-
-    async def test_v3_split_width_migrates_default_460_to_380_but_keeps_custom(self) -> None:
+        # Custom user splitWidth (e.g. 520) and non-zero descriptionLines are preserved
         self.plugin.settings_file.write_text(
-            '{"settingsVersion": 3, "cardPosition": "split_right", "splitWidth": 460}',
-            encoding="utf-8",
-        )
-        p1 = main.Plugin()
-        await p1._main()
-        try:
-            s1 = await p1.get_settings()
-            self.assertEqual(s1["settingsVersion"], 4)
-            self.assertEqual(s1["splitWidth"], 380)
-        finally:
-            await p1._unload()
-
-        # Custom user splitWidth (e.g. 520) should NOT be overwritten
-        self.plugin.settings_file.write_text(
-            '{"settingsVersion": 3, "cardPosition": "split_right", "splitWidth": 520}',
+            '{"settingsVersion": 3, "splitWidth": 520, "descriptionLines": 5, "toggleShortcut": "y"}',
             encoding="utf-8",
         )
         p2 = main.Plugin()
         await p2._main()
         try:
             s2 = await p2.get_settings()
-            self.assertEqual(s2["settingsVersion"], 4)
+            self.assertEqual(s2["settingsVersion"], 5)
             self.assertEqual(s2["splitWidth"], 520)
+            self.assertTrue(s2["showDescription"])
+            self.assertEqual(s2["toggleShortcut"], "y")
         finally:
             await p2._unload()
 

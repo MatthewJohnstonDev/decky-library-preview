@@ -2,11 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  computePreviewPosition,
-  isDockedPosition,
-  isSplitPosition,
-  isStickyPanelPosition,
-  resolveDockSide,
+  clampSplitWidth,
+  computeSplitInspectorPosition,
 } from "../src/utils/positioning.ts";
 import {
   extractAppIdFromCard,
@@ -18,8 +15,6 @@ import {
 } from "../src/utils/appIdExtractor.ts";
 import {
   computeAchievementProgress,
-  computePreloadDelayMs,
-  computeVideoPrebufferDelayMs,
   formatAchievementSummary,
   formatDiskSizeCompact,
   formatHltbDisplay,
@@ -50,49 +45,34 @@ import {
   resolveSteamChromeMetrics,
 } from "../src/utils/splitHostCore.ts";
 
-test("computePreviewPosition centers card within safe Steam Deck viewport", () => {
-  const pos = computePreviewPosition(
-    { left: 500, top: 300, width: 180, height: 270, right: 680, bottom: 570 },
-    { width: 1280, height: 800 },
-    { cardWidth: 380 }
-  );
+test("computeSplitInspectorPosition docks flush on the right edge and clamps width safely", () => {
+  const viewport = { width: 1280, height: 800 };
 
-  assert.equal(pos.width, 380);
-  assert.equal(pos.maxHeight, 800 - 96);
-  assert.equal(pos.originX, "center");
-  assert.equal(pos.left, 400);
-  assert.ok(pos.top >= 48);
-  assert.ok(pos.top + 521 <= 800 - 48);
-});
+  const defaultPos = computeSplitInspectorPosition(viewport);
+  assert.deepEqual(defaultPos, {
+    left: 1280 - 380,
+    top: 48,
+    width: 380,
+    height: 800 - 96,
+  });
 
-test("computePreviewPosition clamps cards near top-left and bottom-right edges", () => {
-  const topLeft = computePreviewPosition(
-    { left: 8, top: 10, width: 160, height: 240, right: 168, bottom: 250 },
-    { width: 1280, height: 800 },
-    { cardWidth: 380 }
-  );
-  assert.equal(topLeft.left, 16);
-  assert.equal(topLeft.top, 48);
-  assert.equal(topLeft.originX, "left");
-  assert.equal(topLeft.originY, "top");
+  // Uses measured Steam Header / Footer heights when provided
+  const flushPos = computeSplitInspectorPosition(viewport, {
+    splitWidth: 360,
+    topSafeMargin: 40,
+    bottomSafeMargin: 40,
+  });
+  assert.deepEqual(flushPos, {
+    left: 1280 - 360,
+    top: 40,
+    width: 360,
+    height: 720,
+  });
 
-  const bottomRight = computePreviewPosition(
-    { left: 1120, top: 560, width: 160, height: 240, right: 1280, bottom: 800 },
-    { width: 1280, height: 800 },
-    { cardWidth: 380 }
-  );
-  assert.equal(bottomRight.left, 1280 - 16 - 380);
-  assert.equal(bottomRight.top, 800 - 48 - 521);
-  assert.equal(bottomRight.originX, "right");
-  assert.equal(bottomRight.originY, "bottom");
-
-  // Explicit measured height prevents bottom cut-off on Steam Deck 1280x800
-  const measuredBottom = computePreviewPosition(
-    { left: 1120, top: 560, width: 160, height: 240, right: 1280, bottom: 800 },
-    { width: 1280, height: 800 },
-    { cardWidth: 380, estimatedHeight: 560 }
-  );
-  assert.ok(measuredBottom.top + 560 <= 800 - 48);
+  // Clamps too-narrow and too-wide split widths safely
+  assert.equal(clampSplitWidth(200, 1280), 280);
+  assert.equal(clampSplitWidth(900, 1280), 560);
+  assert.equal(clampSplitWidth(500, 800), 400);
 });
 
 test("extractAppIdFromImageUrl extracts appids from Steam asset URLs including underscore variants", () => {
@@ -247,70 +227,6 @@ test("formatHltbHours and formatHltbDisplay support all config modes", () => {
   );
 });
 
-test("computePreloadDelayMs avoids eager preload on tiny delays and warms before hover completes", () => {
-  assert.equal(computePreloadDelayMs(300), null);
-  assert.equal(computePreloadDelayMs(450), null);
-  assert.equal(computePreloadDelayMs(1000), 350);
-  assert.equal(computePreloadDelayMs(1500), 450);
-  assert.equal(computePreloadDelayMs(3000), 450);
-});
-
-test("computePreviewPosition supports center, corners, bottom_center, custom height, and wide width", () => {
-  const anchor = { left: 40, top: 100, width: 160, height: 240, right: 200, bottom: 340 };
-  const viewport = { width: 1280, height: 800 };
-
-  const centered = computePreviewPosition(anchor, viewport, {
-    cardWidth: 640,
-    cardHeight: 500,
-    position: "center",
-  });
-  assert.equal(centered.width, 640);
-  assert.equal(centered.height, 500);
-  assert.equal(centered.left, 320);
-  assert.equal(centered.top, 48 + (704 - 500) / 2);
-  assert.equal(centered.originX, "center");
-  assert.equal(centered.originY, "center");
-
-  const topRight = computePreviewPosition(anchor, viewport, {
-    cardWidth: 400,
-    cardHeight: 360,
-    position: "top_right",
-  });
-  assert.equal(topRight.left, 1280 - 16 - 400);
-  assert.equal(topRight.top, 48);
-  assert.equal(topRight.originX, "right");
-  assert.equal(topRight.originY, "top");
-
-  const bottomRight = computePreviewPosition(anchor, viewport, {
-    cardWidth: 400,
-    cardHeight: 360,
-    position: "bottom_right",
-  });
-  assert.equal(bottomRight.left, 1280 - 16 - 400);
-  assert.equal(bottomRight.top, 800 - 48 - 360);
-  assert.equal(bottomRight.originX, "right");
-  assert.equal(bottomRight.originY, "bottom");
-
-  const bottomCenter = computePreviewPosition(anchor, viewport, {
-    cardWidth: 500,
-    cardHeight: 300,
-    position: "bottom_center",
-  });
-  assert.equal(bottomCenter.left, (1280 - 500) / 2);
-  assert.equal(bottomCenter.top, 800 - 48 - 300);
-  assert.equal(bottomCenter.originX, "center");
-  assert.equal(bottomCenter.originY, "bottom");
-
-  // Clamps excessively wide/tall requests safely inside viewport margins
-  const clamped = computePreviewPosition(anchor, viewport, {
-    cardWidth: 1600,
-    cardHeight: 1200,
-    position: "center",
-  });
-  assert.equal(clamped.width, 1280 - 32);
-  assert.equal(clamped.height, 800 - 96);
-});
-
 test("computeAchievementProgress and formatAchievementSummary compute X/Y and percentage accurately", () => {
   assert.equal(computeAchievementProgress(0, 0), null);
   assert.deepEqual(computeAchievementProgress(0, 40), {
@@ -333,14 +249,6 @@ test("computeAchievementProgress and formatAchievementSummary compute X/Y and pe
     "12 / 24 (50%)"
   );
   assert.equal(formatAchievementSummary(null), null);
-});
-
-test("computeVideoPrebufferDelayMs stages trailer silently before hover delay expires", () => {
-  assert.equal(computeVideoPrebufferDelayMs(1500, false), null);
-  assert.equal(computeVideoPrebufferDelayMs(400, true), null);
-  assert.equal(computeVideoPrebufferDelayMs(700, true), 350);
-  assert.equal(computeVideoPrebufferDelayMs(1500, true), 900);
-  assert.equal(computeVideoPrebufferDelayMs(900, true), 450);
 });
 
 test("Badge helpers and mute shortcut mappings work accurately", () => {
@@ -477,120 +385,6 @@ test("clampMediaAspectRatio and computeMediaAspectRatio match trailer aspect rat
   assert.ok(Math.abs(computeMediaAspectRatio(1920, 800) - 2.4) < 0.001);
   assert.equal(computeMediaAspectRatio(0, 0), 16 / 9);
   assert.equal(computeMediaAspectRatio(16, 16), 16 / 9);
-});
-
-test("Docked bar positioning auto-flips top/bottom with hysteresis and supports beside_card", () => {
-  const viewport = { width: 1280, height: 800 };
-
-  assert.equal(isSplitPosition("split_right"), true);
-  assert.equal(isSplitPosition("dock_auto"), false);
-  assert.equal(isStickyPanelPosition("split_right"), true);
-  assert.equal(isStickyPanelPosition("dock_auto"), true);
-  assert.equal(isStickyPanelPosition("over_card"), false);
-
-  // Split-screen right inspector docks flush on the right edge with slimmer 380px default
-  const splitPos = computePreviewPosition(
-    { left: 100, top: 120, width: 180, height: 260, right: 280, bottom: 380 },
-    viewport,
-    { cardWidth: 380, position: "split_right" }
-  );
-  assert.equal(splitPos.layoutMode, "split");
-  assert.equal(splitPos.width, 380);
-  assert.equal(splitPos.height, 800 - 96);
-  assert.equal(splitPos.left, 1280 - 380);
-  assert.equal(splitPos.top, 48);
-  assert.equal(splitPos.originX, "right");
-
-  // Allows slim splitWidth down to 280px
-  const slimSplit = computePreviewPosition(
-    { left: 100, top: 120, width: 180, height: 260, right: 280, bottom: 380 },
-    viewport,
-    { cardWidth: 380, splitWidth: 200, position: "split_right" }
-  );
-  assert.equal(slimSplit.width, 280);
-  assert.equal(slimSplit.left, 1280 - 280);
-
-  // Clamps excessively wide splitWidth to 50% of viewport
-  const clampedSplit = computePreviewPosition(
-    { left: 100, top: 120, width: 180, height: 260, right: 280, bottom: 380 },
-    viewport,
-    { cardWidth: 380, splitWidth: 900, position: "split_right" }
-  );
-  assert.equal(clampedSplit.width, 640);
-  assert.equal(clampedSplit.left, 640);
-
-  assert.equal(isDockedPosition("dock_auto"), true);
-  assert.equal(isDockedPosition("dock_bottom"), true);
-  assert.equal(isDockedPosition("dock_top"), true);
-  assert.equal(isDockedPosition("beside_card"), false);
-  assert.equal(isDockedPosition("over_card"), false);
-
-  // Upper-row card docks cleanly at the bottom
-  const upperCard = { left: 100, top: 90, width: 180, height: 260, right: 280, bottom: 350 };
-  const dockedBottom = computePreviewPosition(upperCard, viewport, {
-    cardWidth: 380,
-    dockWidth: 840,
-    position: "dock_auto",
-  });
-  assert.equal(dockedBottom.layoutMode, "docked");
-  assert.equal(dockedBottom.dockSide, "bottom");
-  assert.equal(dockedBottom.width, 840);
-  assert.equal(dockedBottom.left, (1280 - 840) / 2);
-  assert.ok(dockedBottom.top > upperCard.bottom);
-
-  // Lower-row card flips dock cleanly to the top so it never covers the card
-  const lowerCard = { left: 100, top: 470, width: 180, height: 260, right: 280, bottom: 730 };
-  const dockedTop = computePreviewPosition(lowerCard, viewport, {
-    cardWidth: 380,
-    dockWidth: 840,
-    position: "dock_auto",
-    previousDockSide: "bottom",
-  });
-  assert.equal(dockedTop.layoutMode, "docked");
-  assert.equal(dockedTop.dockSide, "top");
-  assert.equal(dockedTop.top, 54);
-
-  // Hysteresis keeps the previous side when card is safely in the middle band
-  // AND never oscillates even when a tall 270px card overlaps both top and bottom dock zones
-  const middleCard = { left: 100, top: 265, width: 180, height: 270, right: 280, bottom: 535 };
-  let side = null;
-  const seenSides = [];
-  for (let i = 0; i < 10; i += 1) {
-    const pos = computePreviewPosition(middleCard, viewport, {
-      cardWidth: 380,
-      dockWidth: 840,
-      position: "dock_auto",
-      previousDockSide: side,
-    });
-    side = pos.dockSide;
-    seenSides.push(side);
-  }
-  assert.equal(new Set(seenSides).size, 1);
-  assert.equal(
-    resolveDockSide(middleCard, viewport, 212, "dock_auto", "bottom"),
-    "bottom"
-  );
-  assert.equal(
-    resolveDockSide(middleCard, viewport, 212, "dock_auto", "top"),
-    "top"
-  );
-
-  // Beside-card places card to the right when space permits, or left near the right edge
-  const besideRight = computePreviewPosition(upperCard, viewport, {
-    cardWidth: 380,
-    position: "beside_card",
-  });
-  assert.equal(besideRight.layoutMode, "floating");
-  assert.equal(besideRight.originX, "left");
-  assert.equal(besideRight.left, upperCard.right + 14);
-
-  const farRightCard = { left: 1040, top: 120, width: 180, height: 260, right: 1220, bottom: 380 };
-  const besideLeft = computePreviewPosition(farRightCard, viewport, {
-    cardWidth: 380,
-    position: "beside_card",
-  });
-  assert.equal(besideLeft.originX, "right");
-  assert.equal(besideLeft.left, farRightCard.left - 14 - 380);
 });
 
 test("Library status and generic shortcut helpers format cleanly", () => {

@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["library", "preview", "trailers", "reviews", "hltb", "protondb", "ui"],
-    "description": "Hover or focus on any game card across Home, Library, or Wishlist to expand a rich preview with Steam reviews, Metacritic, Deck Verified & ProtonDB badges, HLTB times, Achievements, and pre-buffered trailers.",
+    "description": "Press R3 on any game in Home, Library, or Wishlist to toggle a Split-Screen Side Inspector with trailers, auto-scrolling store descriptions, Steam reviews, Metacritic, Deck Verified & ProtonDB badges, HLTB times, and Achievements.",
     "image": ""
   }
 }

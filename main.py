@@ -29,35 +29,19 @@ CACHE_SCHEMA_VERSION = 5
 HLTB_CACHE_SCHEMA_VERSION = 2
 
 HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
-TRIGGER_MODES = ("hybrid", "manual", "auto")
-CARD_POSITIONS = (
-    "split_right",
-    "dock_auto",
-    "dock_bottom",
-    "dock_top",
-    "beside_card",
-    "over_card",
-    "center",
-    "top_right",
-    "bottom_right",
-    "bottom_center",
-)
-CARD_HEIGHT_MODES = ("auto", "manual")
+TOGGLE_SHORTCUT_MODES = ("r3", "l3", "y")
 SHORTCUT_MODES = ("y", "l3", "r3", "none")
 MUTE_SHORTCUTS = SHORTCUT_MODES
 
-SETTINGS_SCHEMA_VERSION = 4
+SETTINGS_SCHEMA_VERSION = 5
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "settingsVersion": SETTINGS_SCHEMA_VERSION,
     "enabled": True,
-    "triggerMode": "manual",
     "toggleShortcut": "r3",
     "mediaCycleShortcut": "l3",
     "showTriggerPrompt": True,
-    "hoverDelayMs": 1200,
     "autoPlayTrailer": True,
-    "waitForTrailerReady": False,
     "muteTrailer": True,
     "muteShortcut": "y",
     "screenshotSlideshow": True,
@@ -66,20 +50,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "showOnLibrary": True,
     "showOnWishlist": True,
     "splitWidth": 380,
-    "dockWidth": 840,
-    "cardWidth": 380,
-    "cardHeightMode": "auto",
-    "cardHeight": 440,
-    "cardPosition": "split_right",
-    "descriptionLines": 5,
-    "dimBackground": False,
+    "showDescription": True,
     "showGenres": False,
     "showAchievements": True,
     "showMetacritic": True,
     "showCompatibilityBadges": True,
     "showLibraryStatus": True,
     "showControlHints": True,
-    "triggerOnPointerHover": True,
     "maxResolution": 480,
     "hltbDisplay": "main",
 }
@@ -538,37 +515,33 @@ class Plugin:
                     for key in DEFAULT_SETTINGS:
                         if key in raw:
                             merged[key] = raw[key]
-                    if "cardHeightMode" not in raw and "cardHeight" in raw:
-                        try:
-                            old_h = int(raw["cardHeight"])
-                        except (TypeError, ValueError):
-                            old_h = 0
-                        merged["cardHeightMode"] = "manual" if old_h > 0 else "auto"
-                        merged["cardHeight"] = max(240, min(720, old_h)) if old_h > 0 else 440
-                    elif int(merged.get("cardHeight") or 0) <= 0:
-                        merged["cardHeight"] = 440
 
                     if raw_version < SETTINGS_SCHEMA_VERSION:
-                        # One-time v1/v2 -> v3 upgrade: default users onto Split-Screen Side Inspector
-                        if raw_version < 3:
-                            if merged.get("cardPosition") in ("over_card", "dock_auto"):
-                                merged["cardPosition"] = "split_right"
-                            if raw_version < 2 and raw.get("waitForTrailerReady") is True and "triggerMode" not in raw:
-                                merged["waitForTrailerReady"] = False
-                            if raw_version < 2 and merged.get("hoverDelayMs") == 1500 and "triggerMode" not in raw:
-                                merged["hoverDelayMs"] = 1200
-                            if merged.get("cardPosition") == "split_right" and merged.get("triggerMode") == "hybrid":
-                                merged["triggerMode"] = "manual"
-                            if merged.get("descriptionLines") == 3:
-                                merged["descriptionLines"] = 5
                         # One-time v3 -> v4 upgrade: slim down default split panel width from 460px to 380px
                         if raw_version < 4 and merged.get("splitWidth") == 460:
                             merged["splitWidth"] = 380
+                        # Migrate legacy descriptionLines -> showDescription boolean
+                        if "showDescription" not in raw and "descriptionLines" in raw:
+                            try:
+                                merged["showDescription"] = int(raw["descriptionLines"]) > 0
+                            except (TypeError, ValueError):
+                                merged["showDescription"] = True
+                        # Shortcut is the only activation method, so ensure toggleShortcut is valid
+                        if str(merged.get("toggleShortcut")) not in TOGGLE_SHORTCUT_MODES:
+                            merged["toggleShortcut"] = "r3"
                         merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
                         migrated = True
             except Exception as exc:
                 decky.logger.error(f"Failed to load settings: {exc}")
+
+        if str(merged.get("toggleShortcut")) not in TOGGLE_SHORTCUT_MODES:
+            merged["toggleShortcut"] = "r3"
+        try:
+            merged["splitWidth"] = max(280, min(560, int(merged.get("splitWidth", 380))))
+        except (TypeError, ValueError):
+            merged["splitWidth"] = 380
         merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
+
         if migrated:
             try:
                 self.settings_file.parent.mkdir(parents=True, exist_ok=True)
@@ -585,23 +558,16 @@ class Plugin:
 
         if "enabled" in new_settings:
             merged["enabled"] = bool(new_settings["enabled"])
-        if "triggerMode" in new_settings:
-            tm = str(new_settings["triggerMode"])
-            merged["triggerMode"] = tm if tm in TRIGGER_MODES else "manual"
         if "toggleShortcut" in new_settings:
             ts = str(new_settings["toggleShortcut"])
-            merged["toggleShortcut"] = ts if ts in SHORTCUT_MODES else "r3"
+            merged["toggleShortcut"] = ts if ts in TOGGLE_SHORTCUT_MODES else "r3"
         if "mediaCycleShortcut" in new_settings:
             mcs = str(new_settings["mediaCycleShortcut"])
             merged["mediaCycleShortcut"] = mcs if mcs in SHORTCUT_MODES else "l3"
         if "showTriggerPrompt" in new_settings:
             merged["showTriggerPrompt"] = bool(new_settings["showTriggerPrompt"])
-        if "hoverDelayMs" in new_settings:
-            merged["hoverDelayMs"] = max(300, min(5000, int(new_settings["hoverDelayMs"])))
         if "autoPlayTrailer" in new_settings:
             merged["autoPlayTrailer"] = bool(new_settings["autoPlayTrailer"])
-        if "waitForTrailerReady" in new_settings:
-            merged["waitForTrailerReady"] = bool(new_settings["waitForTrailerReady"])
         if "muteTrailer" in new_settings:
             merged["muteTrailer"] = bool(new_settings["muteTrailer"])
         if "trailerVolume" in new_settings:
@@ -614,22 +580,8 @@ class Plugin:
             merged["showOnWishlist"] = bool(new_settings["showOnWishlist"])
         if "splitWidth" in new_settings:
             merged["splitWidth"] = max(280, min(560, int(new_settings["splitWidth"])))
-        if "dockWidth" in new_settings:
-            merged["dockWidth"] = max(560, min(1160, int(new_settings["dockWidth"])))
-        if "cardWidth" in new_settings:
-            merged["cardWidth"] = max(280, min(900, int(new_settings["cardWidth"])))
-        if "cardHeightMode" in new_settings:
-            hmode = str(new_settings["cardHeightMode"])
-            merged["cardHeightMode"] = hmode if hmode in CARD_HEIGHT_MODES else "auto"
-        if "cardHeight" in new_settings:
-            merged["cardHeight"] = max(240, min(720, int(new_settings["cardHeight"])))
-        if "cardPosition" in new_settings:
-            pos = str(new_settings["cardPosition"])
-            merged["cardPosition"] = pos if pos in CARD_POSITIONS else "split_right"
-        if "descriptionLines" in new_settings:
-            merged["descriptionLines"] = max(0, min(8, int(new_settings["descriptionLines"])))
-        if "dimBackground" in new_settings:
-            merged["dimBackground"] = bool(new_settings["dimBackground"])
+        if "showDescription" in new_settings:
+            merged["showDescription"] = bool(new_settings["showDescription"])
         if "showGenres" in new_settings:
             merged["showGenres"] = bool(new_settings["showGenres"])
         if "muteShortcut" in new_settings:
@@ -647,8 +599,6 @@ class Plugin:
             merged["showLibraryStatus"] = bool(new_settings["showLibraryStatus"])
         if "showControlHints" in new_settings:
             merged["showControlHints"] = bool(new_settings["showControlHints"])
-        if "triggerOnPointerHover" in new_settings:
-            merged["triggerOnPointerHover"] = bool(new_settings["triggerOnPointerHover"])
         if "maxResolution" in new_settings:
             res = int(new_settings["maxResolution"])
             merged["maxResolution"] = res if res in (360, 480, 720, 1080) else 480

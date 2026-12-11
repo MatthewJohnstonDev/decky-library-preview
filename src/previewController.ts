@@ -9,7 +9,6 @@ import {
   DEFAULT_SETTINGS,
   type AchievementProgress,
   type CardTarget,
-  type DockSide,
   type FocusedCardPrompt,
   type GamePreviewData,
   type HltbData,
@@ -25,10 +24,7 @@ import {
   isNonSteamAppId,
   type FoundCardMatch,
 } from "./utils/appIdExtractor";
-import {
-  isSplitPosition,
-  isStickyPanelPosition,
-} from "./utils/positioning";
+import { clampSplitWidth } from "./utils/positioning";
 import {
   buildSplitActiveCss,
   classifySplitHostMode,
@@ -55,11 +51,7 @@ import {
   isSideMenuOpen,
   resolveSPWindow,
 } from "./utils/steamClient";
-import {
-  computePreloadDelayMs,
-  computeVideoPrebufferDelayMs,
-  getShortcutButtonCode,
-} from "./utils/reviewHelpers";
+import { getShortcutButtonCode } from "./utils/reviewHelpers";
 import { AsyncLruCache } from "./utils/memoryCache";
 import { getFocusNavController } from "@decky/ui";
 
@@ -79,11 +71,8 @@ export interface PreviewOverlayState {
   activeLocalOverview: LocalAppOverview | null;
   activeHltb: HltbData | null;
   activeAchievements: AchievementProgress | null;
-  activeMinHoverElapsed: boolean;
-  activeRevealed: boolean;
   activeTrailerMuted: boolean | null;
   activeMediaCycleIndex: number;
-  activeDockSide: DockSide | null;
   chromeHeaderHeight: number;
   chromeFooterHeight: number;
   footerHintsSlot: FooterHintsSlot | null;
@@ -132,11 +121,8 @@ class PreviewController {
     activeLocalOverview: null,
     activeHltb: null,
     activeAchievements: null,
-    activeMinHoverElapsed: false,
-    activeRevealed: false,
     activeTrailerMuted: null,
     activeMediaCycleIndex: 0,
-    activeDockSide: null,
     chromeHeaderHeight: 48,
     chromeFooterHeight: 48,
     footerHintsSlot: null,
@@ -160,10 +146,7 @@ class PreviewController {
     getTtlMs: (result) =>
       result === null ? ACHIEVEMENT_NULL_RETRY_TTL_MS : ACHIEVEMENT_CACHE_TTL_MS,
   });
-  private preloadedImages: Set<string> = new Set();
-  private hoverTimerId: number | null = null;
-  private stageTimerId: number | null = null;
-  private preloadTimerId: number | null = null;
+
   private stickySwitchTimerId: number | null = null;
   private focusLossTimerId: number | null = null;
   private testTimerId: number | null = null;
@@ -171,11 +154,7 @@ class PreviewController {
   private fallbackTimerId: number | null = null;
   private candidateEl: HTMLElement | null = null;
   private currentFocusedMatch: FoundCardMatch | null = null;
-  private pointerHoverMatch: FoundCardMatch | null = null;
   private isTestPreview = false;
-  private hasUserInteracted = false;
-  private initialSuppressedEl: HTMLElement | null = null;
-  private initialSuppressedAppId: number | null = null;
   private spWin: Window | null = null;
   private spCleanup: (() => void) | null = null;
   private settingsUnsub: (() => void) | null = null;
@@ -263,18 +242,13 @@ class PreviewController {
     const shouldBeSplit = Boolean(
       this.started &&
         this.state.settings.enabled &&
-        isSplitPosition(this.state.settings.cardPosition) &&
-        this.state.activeTarget !== null &&
-        this.state.activeRevealed
+        this.state.activeTarget !== null
     );
 
     const needsChromeMetrics = Boolean(
       this.started &&
         this.state.settings.enabled &&
-        (shouldBeSplit ||
-          (this.state.activeTarget !== null &&
-            isSplitPosition(this.state.settings.cardPosition)) ||
-          this.state.focusedPrompt !== null)
+        (shouldBeSplit || this.state.focusedPrompt !== null)
     );
 
     const chromeMetrics = needsChromeMetrics
@@ -313,11 +287,7 @@ class PreviewController {
       return;
     }
 
-    const clampedWidth = Math.min(
-      Math.max(280, this.state.settings.splitWidth || 380),
-      Math.max(280, Math.round(vw * 0.5))
-    );
-
+    const clampedWidth = clampSplitWidth(this.state.settings.splitWidth, vw);
     const targetEl = this.state.activeTarget?.element ?? null;
     let nextHost: HTMLElement | null = null;
 
@@ -375,9 +345,6 @@ class PreviewController {
     if (this.started) return;
     this.started = true;
     this.mountFallbackFn = mountFallback ?? null;
-    this.hasUserInteracted = false;
-    this.initialSuppressedEl = null;
-    this.initialSuppressedAppId = null;
 
     diagnosticsStore.update({
       lastState: "controller-started",
@@ -398,7 +365,6 @@ class PreviewController {
 
   stop(): void {
     this.started = false;
-    this.clearHoverTimer();
     this.clearStickyTimers();
     this.clearTestTimer();
 
@@ -431,9 +397,6 @@ class PreviewController {
     this.candidateEl = null;
     this.currentFocusedMatch = null;
     this.isTestPreview = false;
-    this.hasUserInteracted = false;
-    this.initialSuppressedEl = null;
-    this.initialSuppressedAppId = null;
     this.setState({
       portalContainer: null,
       activeTarget: null,
@@ -443,11 +406,8 @@ class PreviewController {
       activeLocalOverview: null,
       activeHltb: null,
       activeAchievements: null,
-      activeMinHoverElapsed: false,
-      activeRevealed: false,
       activeTrailerMuted: null,
       activeMediaCycleIndex: 0,
-      activeDockSide: null,
     });
     diagnosticsStore.update({
       spConnected: false,
@@ -468,25 +428,6 @@ class PreviewController {
     this.setState({
       activeMediaCycleIndex: this.state.activeMediaCycleIndex + 1,
     });
-  }
-
-  setDockSide(side: DockSide | null): void {
-    if (this.state.activeDockSide !== side) {
-      this.setState({ activeDockSide: side });
-    }
-  }
-
-  setCardRevealed(appId: number, revealed: boolean): void {
-    if (this.state.activeTarget?.appId !== appId) return;
-    if (this.state.activeRevealed !== revealed) {
-      this.setState({
-        activeRevealed: revealed,
-        sessionOpen: revealed ? true : this.state.sessionOpen,
-      });
-      diagnosticsStore.update({
-        lastState: revealed ? "showing" : "buffering-trailer",
-      });
-    }
   }
 
   private async checkBackend(): Promise<void> {
@@ -528,21 +469,6 @@ class PreviewController {
     }, 500);
   }
 
-  private clearHoverTimer(): void {
-    if (this.hoverTimerId !== null) {
-      window.clearTimeout(this.hoverTimerId);
-      this.hoverTimerId = null;
-    }
-    if (this.stageTimerId !== null) {
-      window.clearTimeout(this.stageTimerId);
-      this.stageTimerId = null;
-    }
-    if (this.preloadTimerId !== null) {
-      window.clearTimeout(this.preloadTimerId);
-      this.preloadTimerId = null;
-    }
-  }
-
   private clearStickyTimers(): void {
     if (this.stickySwitchTimerId !== null) {
       window.clearTimeout(this.stickySwitchTimerId);
@@ -562,17 +488,20 @@ class PreviewController {
   }
 
   private dismissPreview(reason = "idle", preservePrompt = false): void {
-    this.clearHoverTimer();
     this.clearStickyTimers();
     this.clearTestTimer();
     this.isTestPreview = false;
     this.candidateEl = null;
 
     const nextPrompt =
-      preservePrompt && this.currentFocusedMatch
+      preservePrompt &&
+      this.state.settings.showTriggerPrompt &&
+      this.currentFocusedMatch
         ? {
             appId: this.currentFocusedMatch.appId,
-            title: getLocalAppOverview(this.currentFocusedMatch.appId)?.displayName || null,
+            title:
+              getLocalAppOverview(this.currentFocusedMatch.appId)?.displayName ||
+              null,
           }
         : null;
 
@@ -584,41 +513,16 @@ class PreviewController {
       activeLocalOverview: null,
       activeHltb: null,
       activeAchievements: null,
-      activeMinHoverElapsed: false,
-      activeRevealed: false,
       activeTrailerMuted: null,
       activeMediaCycleIndex: 0,
-      activeDockSide: null,
     });
     diagnosticsStore.update({ lastState: reason });
-  }
-
-  private preloadImage(url: string | null | undefined): void {
-    if (!url || this.preloadedImages.has(url)) return;
-    if (this.preloadedImages.size >= 120) {
-      const oldest = this.preloadedImages.values().next().value;
-      if (oldest !== undefined) {
-        this.preloadedImages.delete(oldest);
-      }
-    }
-    this.preloadedImages.add(url);
-    try {
-      const ImgCtor =
-        (this.spWin as unknown as { Image?: typeof Image } | null)?.Image ||
-        window.Image;
-      const img = new ImgCtor();
-      img.decoding = "async";
-      img.src = url;
-    } catch {
-      // Ignore image warm-up errors
-    }
   }
 
   clearMemoryCache(): void {
     this.memoryCache.clear();
     this.hltbCache.clear();
     this.achievementCache.clear();
-    this.preloadedImages.clear();
   }
 
   private fetchPreviewCached(appId: number): Promise<GamePreviewData> {
@@ -651,51 +555,6 @@ class PreviewController {
     }
   }
 
-  private async preloadForApp(
-    appId: number,
-    overview: LocalAppOverview | null
-  ): Promise<void> {
-    const isNonSteam = isNonSteamAppId(appId) || overview?.isNonSteam === true;
-    if (isNonSteam) {
-      this.preloadImage(overview?.artworkCandidates?.[0]);
-      if (this.state.settings.hltbDisplay !== "off" && overview?.displayName) {
-        try {
-          await this.fetchHltbCached(appId, overview.displayName);
-        } catch {
-          // Ignore speculative preload errors
-        }
-      }
-      return;
-    }
-
-    this.preloadImage(
-      `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`
-    );
-
-    if (overview !== null) {
-      void this.fetchAchievementsCached(appId).catch(() => {});
-    }
-
-    if (this.state.settings.hltbDisplay !== "off" && overview?.displayName) {
-      void this.fetchHltbCached(appId, overview.displayName).catch(() => {});
-    }
-
-    try {
-      const result = await this.fetchPreviewCached(appId);
-      this.preloadImage(result.headerImage);
-      this.preloadImage(result.trailer?.thumbnail);
-      if (
-        this.state.settings.hltbDisplay !== "off" &&
-        !overview?.displayName &&
-        result.title
-      ) {
-        void this.fetchHltbCached(appId, result.title).catch(() => {});
-      }
-    } catch {
-      // Ignore speculative preload errors
-    }
-  }
-
   private async loadHltbForApp(appId: number, gameName: string | null): Promise<void> {
     if (this.state.settings.hltbDisplay === "off" || !gameName) {
       return;
@@ -706,7 +565,7 @@ class PreviewController {
         this.setState({ activeHltb: result });
       }
     } catch {
-      // HLTB lookup is non-blocking enhancement
+      // HLTB lookup is a non-blocking enhancement
     }
   }
 
@@ -903,18 +762,6 @@ class PreviewController {
     }, 1500);
 
     const resolveFocusedMatch = (): FoundCardMatch | null => {
-      if (
-        this.state.settings.triggerOnPointerHover &&
-        this.pointerHoverMatch &&
-        this.pointerHoverMatch.element.isConnected &&
-        this.pointerHoverMatch.element.matches?.(":hover")
-      ) {
-        diagnosticsStore.update({
-          focusedSummary: summarizeElement(this.pointerHoverMatch.element),
-        });
-        return this.pointerHoverMatch;
-      }
-
       const activeEl = spDoc.activeElement;
       if (activeEl && activeEl !== spDoc.body) {
         if (rootEl?.contains(activeEl) && this.state.activeTarget) {
@@ -954,10 +801,7 @@ class PreviewController {
       return null;
     };
 
-    const isElementStillTargeted = (
-      el: HTMLElement,
-      latestSettings: PluginSettings
-    ): boolean => {
+    const isElementStillFocused = (el: HTMLElement): boolean => {
       if (!el.isConnected) return false;
       const activeEl = spDoc.activeElement;
       if (activeEl && (activeEl === el || el.contains(activeEl))) {
@@ -973,27 +817,13 @@ class PreviewController {
       ) {
         return true;
       }
-      if (
-        latestSettings.triggerOnPointerHover &&
-        (el.matches?.(":hover") ||
-          (this.state.activeTarget?.element === el && rootEl?.matches?.(":hover")))
-      ) {
-        return true;
-      }
       return false;
-    };
-
-    const markUserInteracted = () => {
-      if (this.hasUserInteracted) return;
-      this.hasUserInteracted = true;
-      this.initialSuppressedEl = null;
-      this.initialSuppressedAppId = null;
     };
 
     const activateCardTarget = (
       el: HTMLElement,
       appId: number,
-      opts: { minHoverElapsed: boolean; openSession: boolean; preserveMute: boolean }
+      opts: { preserveMute: boolean }
     ) => {
       const latestSettings = this.state.settings;
       const latestRoute = getCurrentPathname(spWin);
@@ -1002,19 +832,15 @@ class PreviewController {
         isSideMenuOpen() ||
         !isPreviewAllowedOnRoute(latestRoute, latestSettings) ||
         hasBlockingModalOrMenu(spDoc) ||
-        !isElementStillTargeted(el, latestSettings)
+        !isElementStillFocused(el)
       ) {
-        if (opts.minHoverElapsed) {
-          diagnosticsStore.update({ lastState: "cancelled-before-show" });
-        }
+        diagnosticsStore.update({ lastState: "cancelled-before-show" });
         return;
       }
 
       const rect = toRectBox(el.getBoundingClientRect());
       if (rect.width <= 0 || rect.height <= 0) {
-        if (opts.minHoverElapsed) {
-          diagnosticsStore.update({ lastState: "zero-rect" });
-        }
+        diagnosticsStore.update({ lastState: "zero-rect" });
         return;
       }
 
@@ -1022,9 +848,7 @@ class PreviewController {
         updateViewport();
         this.setState({
           activeTarget: { ...this.state.activeTarget, rect },
-          activeMinHoverElapsed:
-            opts.minHoverElapsed || this.state.activeMinHoverElapsed,
-          sessionOpen: opts.openSession || this.state.sessionOpen,
+          sessionOpen: true,
         });
         return;
       }
@@ -1040,14 +864,9 @@ class PreviewController {
       this.setState({
         activeTarget: target,
         focusedPrompt: null,
-        sessionOpen: opts.openSession || this.state.sessionOpen,
-        activeMinHoverElapsed: opts.minHoverElapsed,
-        activeRevealed: opts.openSession ? true : false,
+        sessionOpen: true,
         activeTrailerMuted: opts.preserveMute ? this.state.activeTrailerMuted : null,
         activeMediaCycleIndex: 0,
-      });
-      diagnosticsStore.update({
-        lastState: opts.minHoverElapsed ? "showing" : "prebuffering-trailer",
       });
       void this.loadPreviewForApp(appId);
     };
@@ -1068,13 +887,11 @@ class PreviewController {
       });
 
       if (sideMenu) {
-        // Hide active preview while QAM/menu is open, preserving pre-menu diagnostics
         if (
           this.candidateEl !== null ||
           this.state.activeTarget !== null ||
           this.state.focusedPrompt !== null
         ) {
-          this.clearHoverTimer();
           this.clearStickyTimers();
           this.candidateEl = null;
           this.currentFocusedMatch = null;
@@ -1086,11 +903,8 @@ class PreviewController {
             activeLocalOverview: null,
             activeHltb: null,
             activeAchievements: null,
-            activeMinHoverElapsed: false,
-            activeRevealed: false,
             activeTrailerMuted: null,
             activeMediaCycleIndex: 0,
-            activeDockSide: null,
           });
         }
         return;
@@ -1118,7 +932,7 @@ class PreviewController {
       if (!match) {
         this.currentFocusedMatch = null;
         if (this.state.sessionOpen && this.state.activeTarget !== null) {
-          // Grace window so rapid row-scrolling or brief focus transitions don't kill a sticky session
+          // Grace window so rapid row-scrolling or brief focus transitions don't close the inspector
           if (this.focusLossTimerId === null) {
             this.focusLossTimerId = window.setTimeout(() => {
               this.focusLossTimerId = null;
@@ -1152,13 +966,9 @@ class PreviewController {
       const { element: el, appId } = match;
       const overview = getLocalAppOverview(appId);
 
-      // Keep subtle prompt synced when session isn't open
+      // Keep footer shortcut prompt synced when inspector is closed
       if (!this.state.sessionOpen) {
-        const wantPrompt =
-          currentSettings.showTriggerPrompt &&
-          currentSettings.triggerMode !== "auto" &&
-          currentSettings.toggleShortcut !== "none";
-        const nextPrompt = wantPrompt
+        const nextPrompt = currentSettings.showTriggerPrompt
           ? { appId, title: overview?.displayName || null }
           : null;
         if (
@@ -1167,57 +977,7 @@ class PreviewController {
         ) {
           this.setState({ focusedPrompt: nextPrompt });
         }
-      }
-
-      // If a sticky preview session is already open, transition smoothly in-place!
-      if (this.state.sessionOpen) {
-        if (this.state.activeTarget?.element === el) {
-          // Keep anchor rect fresh (e.g. after scrolling a docked view)
-          const nextRect = toRectBox(el.getBoundingClientRect());
-          if (
-            nextRect.width > 0 &&
-            nextRect.height > 0 &&
-            (Math.abs(nextRect.top - this.state.activeTarget.rect.top) > 4 ||
-              Math.abs(nextRect.left - this.state.activeTarget.rect.left) > 4)
-          ) {
-            this.setState({
-              activeTarget: { ...this.state.activeTarget, rect: nextRect },
-            });
-          }
-          return;
-        }
-
-        if (this.candidateEl === el && this.stickySwitchTimerId !== null) {
-          return;
-        }
-
-        this.clearHoverTimer();
-        if (this.stickySwitchTimerId !== null) {
-          window.clearTimeout(this.stickySwitchTimerId);
-          this.stickySwitchTimerId = null;
-        }
-        this.candidateEl = el;
-        diagnosticsStore.update({
-          lastAppId: appId,
-          lastTitle: overview?.displayName || null,
-          lastState: "sticky-switching",
-        });
-
-        this.stickySwitchTimerId = window.setTimeout(() => {
-          this.stickySwitchTimerId = null;
-          activateCardTarget(el, appId, {
-            minHoverElapsed: true,
-            openSession: true,
-            preserveMute: true,
-          });
-        }, STICKY_SWITCH_DEBOUNCE_MS);
-        return;
-      }
-
-      // Manual-only trigger mode: wait for shortcut press (no auto-hover timer)
-      if (currentSettings.triggerMode === "manual") {
         if (this.candidateEl !== el) {
-          this.clearHoverTimer();
           this.candidateEl = el;
           diagnosticsStore.update({
             lastAppId: appId,
@@ -1228,84 +988,29 @@ class PreviewController {
         return;
       }
 
-      // Auto or Hybrid mode: suppress automatic popup on the card already focused at startup
-      if (!this.hasUserInteracted) {
-        if (this.initialSuppressedAppId === null && this.initialSuppressedEl === null) {
-          this.initialSuppressedEl = el;
-          this.initialSuppressedAppId = appId;
-          diagnosticsStore.update({ lastState: "suppressed-startup-card" });
-          return;
-        }
-        if (el === this.initialSuppressedEl || appId === this.initialSuppressedAppId) {
-          return;
-        }
-        markUserInteracted();
+      // Inspector is open: update in-place smoothly as focus moves across game cards
+      if (this.state.activeTarget?.element === el) {
+        return;
       }
-
-      if (
-        this.candidateEl === el &&
-        (this.hoverTimerId !== null || this.state.activeTarget?.element === el)
-      ) {
+      if (this.candidateEl === el && this.stickySwitchTimerId !== null) {
         return;
       }
 
-      this.clearHoverTimer();
-      this.setState({
-        activeTarget: null,
-        activePreview: null,
-        activeLocalOverview: null,
-        activeHltb: null,
-        activeAchievements: null,
-        activeMinHoverElapsed: false,
-        activeRevealed: false,
-      });
+      if (this.stickySwitchTimerId !== null) {
+        window.clearTimeout(this.stickySwitchTimerId);
+        this.stickySwitchTimerId = null;
+      }
       this.candidateEl = el;
-
       diagnosticsStore.update({
         lastAppId: appId,
         lastTitle: overview?.displayName || null,
-        lastState: "waiting-hover-delay",
+        lastState: "sticky-switching",
       });
 
-      const preloadDelay = computePreloadDelayMs(currentSettings.hoverDelayMs);
-      if (preloadDelay !== null) {
-        this.preloadTimerId = window.setTimeout(() => {
-          this.preloadTimerId = null;
-          const latestSettings = this.state.settings;
-          if (
-            !latestSettings.enabled ||
-            isSideMenuOpen() ||
-            !isElementStillTargeted(el, latestSettings)
-          ) {
-            return;
-          }
-          void this.preloadForApp(appId, overview);
-        }, preloadDelay);
-      }
-
-      const prebufferDelay = computeVideoPrebufferDelayMs(
-        currentSettings.hoverDelayMs,
-        currentSettings.autoPlayTrailer && currentSettings.waitForTrailerReady
-      );
-      if (prebufferDelay !== null && prebufferDelay < currentSettings.hoverDelayMs) {
-        this.stageTimerId = window.setTimeout(() => {
-          this.stageTimerId = null;
-          activateCardTarget(el, appId, {
-            minHoverElapsed: false,
-            openSession: false,
-            preserveMute: false,
-          });
-        }, prebufferDelay);
-      }
-
-      this.hoverTimerId = window.setTimeout(() => {
-        this.hoverTimerId = null;
-        activateCardTarget(el, appId, {
-          minHoverElapsed: true,
-          openSession: true,
-          preserveMute: false,
-        });
-      }, currentSettings.hoverDelayMs);
+      this.stickySwitchTimerId = window.setTimeout(() => {
+        this.stickySwitchTimerId = null;
+        activateCardTarget(el, appId, { preserveMute: true });
+      }, STICKY_SWITCH_DEBOUNCE_MS);
     };
 
     let rafId: number | null = null;
@@ -1383,47 +1088,7 @@ class PreviewController {
       syncFocusWithRaf();
     };
 
-    const handlePointerOver = (evt: Event) => {
-      markUserInteracted();
-      if (!this.state.settings.triggerOnPointerHover) return;
-      const target = evt.target as Element | null;
-      if (target && rootEl?.contains(target)) {
-        return;
-      }
-      const match = findCardElementFromNode(target);
-      if (match) {
-        this.pointerHoverMatch = match;
-        scheduleMatch(match);
-      }
-    };
-
-    const handleUserPointerOrDirection = () => {
-      markUserInteracted();
-      syncFocusWithRaf();
-    };
-
-    const handlePointerOut = (evt: MouseEvent) => {
-      if (!this.state.settings.triggerOnPointerHover || this.isTestPreview) return;
-      const hoveredEl = this.pointerHoverMatch?.element || this.candidateEl;
-      if (!hoveredEl) return;
-      const related = evt.relatedTarget as Node | null;
-      if (related && (hoveredEl.contains(related) || rootEl?.contains(related))) return;
-      if (this.pointerHoverMatch?.element === hoveredEl) {
-        this.pointerHoverMatch = null;
-      }
-      if (
-        !this.state.sessionOpen &&
-        !isElementStillTargeted(hoveredEl, {
-          ...this.state.settings,
-          triggerOnPointerHover: false,
-        })
-      ) {
-        this.dismissPreview("idle");
-      }
-    };
-
     const handleGamepadButtonDown = (evt: Event) => {
-      markUserInteracted();
       if (!this.state.settings.enabled || isSideMenuOpen()) {
         return;
       }
@@ -1433,7 +1098,7 @@ class PreviewController {
 
       const s = this.state.settings;
 
-      // 1. Toggle Preview Shortcut (e.g. R3): opens instantly or closes active preview
+      // 1. Toggle Inspector Shortcut (e.g. R3): opens instantly or closes active inspector
       const toggleCode = getShortcutButtonCode(s.toggleShortcut);
       if (toggleCode !== null && buttonCode === toggleCode) {
         if (this.state.activeTarget !== null || this.state.sessionOpen) {
@@ -1451,11 +1116,8 @@ class PreviewController {
           if (match) {
             evt.preventDefault();
             evt.stopPropagation();
-            this.clearHoverTimer();
             this.clearStickyTimers();
             activateCardTarget(match.element, match.appId, {
-              minHoverElapsed: true,
-              openSession: true,
               preserveMute: false,
             });
             return;
@@ -1463,8 +1125,7 @@ class PreviewController {
         }
       }
 
-      // Actions below only apply while the preview card is visibly revealed
-      if (this.state.activeTarget === null || !this.state.activeRevealed) {
+      if (this.state.activeTarget === null) {
         return;
       }
 
@@ -1497,22 +1158,14 @@ class PreviewController {
       }
     };
 
-    const handleScrollDismiss = () => {
-      markUserInteracted();
+    const handleScroll = () => {
       if (this.isTestPreview) return;
-      this.pointerHoverMatch = null;
-      // In split or docked mode, keep the sticky preview open while the library grid scrolls!
-      if (isStickyPanelPosition(this.state.settings.cardPosition) && this.state.sessionOpen) {
+      if (this.state.sessionOpen) {
         syncFocusWithRaf();
-        return;
-      }
-      if (this.state.activeTarget !== null || this.hoverTimerId !== null) {
-        this.dismissPreview("dismissed-scroll", true);
       }
     };
 
-    const handleKeyDownDismiss = (evt: KeyboardEvent) => {
-      markUserInteracted();
+    const handleKeyDown = (evt: KeyboardEvent) => {
       if (this.isTestPreview) return;
       if (evt.key === "Escape" && this.state.activeTarget !== null) {
         this.dismissPreview("dismissed-input", true);
@@ -1525,17 +1178,12 @@ class PreviewController {
         evt.key === "ArrowRight"
       ) {
         syncFocusWithRaf();
-        return;
-      }
-      if (this.state.activeTarget !== null && !isStickyPanelPosition(this.state.settings.cardPosition)) {
-        this.dismissPreview("dismissed-input", true);
       }
     };
 
-    const handleBlurDismiss = () => {
+    const handleBlur = () => {
       if (this.isTestPreview) return;
       if (isSideMenuOpen()) {
-        this.clearHoverTimer();
         this.clearStickyTimers();
         this.candidateEl = null;
         this.setState({
@@ -1546,11 +1194,8 @@ class PreviewController {
           activeLocalOverview: null,
           activeHltb: null,
           activeAchievements: null,
-          activeMinHoverElapsed: false,
-          activeRevealed: false,
           activeTrailerMuted: null,
           activeMediaCycleIndex: 0,
-          activeDockSide: null,
         });
         return;
       }
@@ -1558,19 +1203,12 @@ class PreviewController {
     };
 
     spDoc.addEventListener("focusin", handleFocusIn, true);
-    spDoc.addEventListener("pointerover", handlePointerOver, true);
-    spDoc.addEventListener("pointerdown", handleUserPointerOrDirection, true);
-    spDoc.addEventListener("mousedown", handleUserPointerOrDirection, true);
-    spDoc.addEventListener("pointerout", handlePointerOut as EventListener, true);
-    spDoc.addEventListener("scroll", handleScrollDismiss, true);
-    spDoc.addEventListener("wheel", handleScrollDismiss, {
-      passive: true,
-      capture: true,
-    });
-    spDoc.addEventListener("keydown", handleKeyDownDismiss as EventListener, true);
+    spDoc.addEventListener("scroll", handleScroll, true);
+    spDoc.addEventListener("wheel", handleScroll, { passive: true, capture: true });
+    spDoc.addEventListener("keydown", handleKeyDown as EventListener, true);
     spWin.addEventListener("vgp_onbuttondown", handleGamepadButtonDown, true);
-    spWin.addEventListener("vgp_ondirection", handleUserPointerOrDirection, true);
-    spWin.addEventListener("blur", handleBlurDismiss);
+    spWin.addEventListener("vgp_ondirection", syncFocusWithRaf, true);
+    spWin.addEventListener("blur", handleBlur);
     spWin.addEventListener("resize", updateViewport);
 
     const watchdogId = window.setInterval(() => {
@@ -1587,7 +1225,6 @@ class PreviewController {
 
       if (sideMenu) {
         if (this.state.activeTarget || this.state.focusedPrompt) {
-          this.clearHoverTimer();
           this.clearStickyTimers();
           this.candidateEl = null;
           this.setState({
@@ -1598,11 +1235,8 @@ class PreviewController {
             activeLocalOverview: null,
             activeHltb: null,
             activeAchievements: null,
-            activeMinHoverElapsed: false,
-            activeRevealed: false,
             activeTrailerMuted: null,
             activeMediaCycleIndex: 0,
-            activeDockSide: null,
           });
         }
         return;
@@ -1616,15 +1250,14 @@ class PreviewController {
       }
 
       const current = this.state.activeTarget;
-      const stickyPanel = isStickyPanelPosition(this.state.settings.cardPosition);
       if (current) {
-        if (hasBlockingModalOrMenu(spDoc)) {
-          this.dismissPreview("watchdog-dismiss");
-          return;
-        }
-        if (!current.element.isConnected) {
+        if (
+          !current.element.isConnected ||
+          hasBlockingModalOrMenu(spDoc) ||
+          !isElementStillFocused(current.element)
+        ) {
           const nextMatch = resolveFocusedMatch();
-          if (stickyPanel && nextMatch) {
+          if (nextMatch) {
             scheduleMatch(nextMatch);
           } else {
             this.dismissPreview("watchdog-dismiss");
@@ -1632,22 +1265,6 @@ class PreviewController {
           return;
         }
 
-        const nextRect = current.element.getBoundingClientRect();
-        const moved =
-          Math.abs(nextRect.left - current.rect.left) > 12 ||
-          Math.abs(nextRect.top - current.rect.top) > 12;
-        if (moved) {
-          if (stickyPanel) {
-            this.setState({
-              activeTarget: { ...current, rect: toRectBox(nextRect) },
-            });
-          } else {
-            this.dismissPreview("card-moved", true);
-            return;
-          }
-        }
-
-        // Catch focus changes that bypassed DOM events
         const focusedMatch = resolveFocusedMatch();
         if (focusedMatch && focusedMatch.element !== current.element) {
           scheduleMatch(focusedMatch);
@@ -1691,16 +1308,12 @@ class PreviewController {
       }
       observer.disconnect();
       spDoc.removeEventListener("focusin", handleFocusIn, true);
-      spDoc.removeEventListener("pointerover", handlePointerOver, true);
-      spDoc.removeEventListener("pointerdown", handleUserPointerOrDirection, true);
-      spDoc.removeEventListener("mousedown", handleUserPointerOrDirection, true);
-      spDoc.removeEventListener("pointerout", handlePointerOut as EventListener, true);
-      spDoc.removeEventListener("scroll", handleScrollDismiss, true);
-      spDoc.removeEventListener("wheel", handleScrollDismiss, true);
-      spDoc.removeEventListener("keydown", handleKeyDownDismiss as EventListener, true);
+      spDoc.removeEventListener("scroll", handleScroll, true);
+      spDoc.removeEventListener("wheel", handleScroll, true);
+      spDoc.removeEventListener("keydown", handleKeyDown as EventListener, true);
       spWin.removeEventListener("vgp_onbuttondown", handleGamepadButtonDown, true);
-      spWin.removeEventListener("vgp_ondirection", handleUserPointerOrDirection, true);
-      spWin.removeEventListener("blur", handleBlurDismiss);
+      spWin.removeEventListener("vgp_ondirection", syncFocusWithRaf, true);
+      spWin.removeEventListener("blur", handleBlur);
       spWin.removeEventListener("resize", updateViewport);
       this.clearSplitHost();
       this.clearSplitHeader();
@@ -1728,7 +1341,6 @@ class PreviewController {
     }
 
     closeSideMenusSafe();
-    this.clearHoverTimer();
     this.clearStickyTimers();
     this.clearTestTimer();
 
@@ -1754,10 +1366,7 @@ class PreviewController {
         element: spWin.document.body,
         rect: anchorRect,
       },
-      activeMinHoverElapsed: true,
-      activeRevealed: false,
       activeMediaCycleIndex: 0,
-      activeDockSide: null,
     });
     void this.loadPreviewForApp(testAppId);
 

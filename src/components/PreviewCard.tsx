@@ -1,20 +1,15 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React from "react";
 import { FaTrophy } from "react-icons/fa";
 import type {
   AchievementProgress,
   CardTarget,
-  DockSide,
   GamePreviewData,
   HltbData,
   LocalAppOverview,
   PluginSettings,
   ViewportSize,
 } from "../types";
-import {
-  computePreviewPosition,
-  isDockedPosition,
-  isSplitPosition,
-} from "../utils/positioning";
+import { computeSplitInspectorPosition } from "../utils/positioning";
 import {
   formatHltbDisplay,
   formatLibraryStatusLabel,
@@ -24,9 +19,9 @@ import {
   getReviewSentiment,
   getShortcutLabel,
 } from "../utils/reviewHelpers";
+import type { FooterHintsSlot } from "../utils/splitHost";
 import { AutoScrollDescription } from "./AutoScrollDescription";
 import { TrailerPlayer } from "./TrailerPlayer";
-import type { FooterHintsSlot } from "../utils/splitHost";
 
 interface PreviewCardProps {
   target: CardTarget;
@@ -35,17 +30,12 @@ interface PreviewCardProps {
   localOverview: LocalAppOverview | null;
   hltb: HltbData | null;
   achievements?: AchievementProgress | null;
-  minHoverElapsed: boolean;
-  sessionOpen: boolean;
   trailerMutedOverride?: boolean | null;
   mediaCycleIndex?: number;
-  previousDockSide?: DockSide | null;
   chromeHeaderHeight?: number;
   chromeFooterHeight?: number;
   footerHintsSlot?: FooterHintsSlot | null;
   settings: PluginSettings;
-  onRevealedChange?: (revealed: boolean) => void;
-  onDockSideChange?: (side: DockSide | null) => void;
 }
 
 export const PreviewCard: React.FC<PreviewCardProps> = ({
@@ -55,113 +45,22 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   localOverview,
   hltb,
   achievements,
-  minHoverElapsed,
-  sessionOpen,
   trailerMutedOverride,
   mediaCycleIndex = 0,
-  previousDockSide,
   chromeHeaderHeight,
   chromeFooterHeight,
   footerHintsSlot,
   settings,
-  onRevealedChange,
-  onDockSideChange,
 }) => {
-  const cardRef = useRef<HTMLDivElement | null>(null);
-  const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
-
-  const isDocked = isDockedPosition(settings.cardPosition);
-  const isSplit = isSplitPosition(settings.cardPosition);
-
-  useEffect(() => {
-    setMeasuredHeight(null);
-  }, [
-    target.appId,
-    settings.cardWidth,
-    settings.dockWidth,
-    settings.splitWidth,
-    settings.cardPosition,
-  ]);
-
-  useLayoutEffect(() => {
-    if (isDocked || isSplit) return;
-    const el = cardRef.current;
-    if (!el) return;
-
-    const measure = () => {
-      const h = Math.round(el.getBoundingClientRect().height || el.offsetHeight || 0);
-      if (h > 0) {
-        setMeasuredHeight((prev) =>
-          prev !== null && Math.abs(prev - h) < 2 ? prev : h
-        );
-      }
-    };
-
-    measure();
-
-    const ResizeObs =
-      el.ownerDocument?.defaultView?.ResizeObserver ??
-      (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
-    if (!ResizeObs) return;
-
-    const ro = new ResizeObs(() => measure());
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, [
-    target.appId,
-    preview,
-    hltb,
-    achievements,
-    localOverview,
-    viewport.width,
-    viewport.height,
-    settings.cardWidth,
-    settings.dockWidth,
-    settings.cardPosition,
-    settings.cardHeightMode,
-    settings.cardHeight,
-    settings.descriptionLines,
-    settings.showAchievements,
-    settings.showMetacritic,
-    settings.showGenres,
-    settings.showLibraryStatus,
-    settings.showControlHints,
-    settings.hltbDisplay,
-  ]);
-
-  const pos = computePreviewPosition(target.rect, viewport, {
-    cardWidth: settings.cardWidth,
+  const pos = computeSplitInspectorPosition(viewport, {
     splitWidth: settings.splitWidth,
-    dockWidth: settings.dockWidth,
-    cardHeight:
-      !isDocked && !isSplit && settings.cardHeightMode === "manual"
-        ? settings.cardHeight
-        : 0,
-    position: settings.cardPosition,
-    previousDockSide,
-    descriptionLines: settings.descriptionLines,
-    estimatedHeight: measuredHeight ?? undefined,
-    ...(isSplit && chromeHeaderHeight ? { topSafeMargin: chromeHeaderHeight } : {}),
-    ...(isSplit && chromeFooterHeight ? { bottomSafeMargin: chromeFooterHeight } : {}),
+    topSafeMargin: chromeHeaderHeight,
+    bottomSafeMargin: chromeFooterHeight,
   });
-
-  useEffect(() => {
-    onDockSideChange?.(pos.dockSide ?? null);
-  }, [pos.dockSide]);
 
   const isLoading = preview === null || preview.status === "loading";
   const isNonSteam =
     preview?.status === "non_steam" || localOverview?.isNonSteam === true;
-
-  const [trailerState, setTrailerState] = useState<"loading" | "ready" | "fallback">(
-    "loading"
-  );
-  const [fallbackTimedOut, setFallbackTimedOut] = useState(false);
-
-  useEffect(() => {
-    setTrailerState("loading");
-    setFallbackTimedOut(false);
-  }, [target.appId]);
 
   const trailersList =
     preview?.trailers && preview.trailers.length > 0
@@ -169,8 +68,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       : preview?.trailer
       ? [preview.trailer]
       : [];
-  const hasTrailerCandidate = trailersList.some(
-    (t) => Boolean(t.hlsUrl || t.mp4Url || t.webmUrl)
+  const hasTrailerCandidate = trailersList.some((t) =>
+    Boolean(t.hlsUrl || t.mp4Url || t.webmUrl)
   );
   const hasMultipleMediaModes =
     !isNonSteam &&
@@ -178,42 +77,6 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       (settings.autoPlayTrailer &&
         hasTrailerCandidate &&
         (preview?.screenshots?.length ?? 0) > 0));
-
-  // In an active sticky session (or when waitForTrailerReady is off), reveal immediately
-  // and crossfade the trailer in over the instant header art & metadata.
-  const shouldWaitForTrailer = Boolean(
-    !sessionOpen &&
-      settings.waitForTrailerReady &&
-      settings.autoPlayTrailer &&
-      !isNonSteam
-  );
-
-  let mediaReady: boolean;
-  if (sessionOpen || !shouldWaitForTrailer) {
-    mediaReady = true;
-  } else if (isLoading) {
-    mediaReady = fallbackTimedOut;
-  } else if (!hasTrailerCandidate) {
-    mediaReady = true;
-  } else {
-    mediaReady =
-      trailerState === "ready" || trailerState === "fallback" || fallbackTimedOut;
-  }
-
-  useEffect(() => {
-    if (!minHoverElapsed || mediaReady) return;
-    const timeoutMs = shouldWaitForTrailer ? 3500 : 1500;
-    const id = window.setTimeout(() => {
-      setFallbackTimedOut(true);
-    }, timeoutMs);
-    return () => window.clearTimeout(id);
-  }, [minHoverElapsed, mediaReady, shouldWaitForTrailer, target.appId]);
-
-  const isRevealed = minHoverElapsed && mediaReady;
-
-  useEffect(() => {
-    onRevealedChange?.(isRevealed);
-  }, [isRevealed, target.appId]);
 
   const title =
     preview?.title || localOverview?.displayName || `Steam App ${target.appId}`;
@@ -356,41 +219,34 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     );
   }
 
-  const cardClassNames = [
-    "dlp-card",
-    isSplit ? "dlp-card-split" : "",
-    isDocked ? "dlp-card-docked" : "",
-    isDocked && pos.dockSide === "top" ? "dlp-card-docked-top" : "",
-    !isDocked && !isSplit && pos.height !== null ? "dlp-card-fixed-height" : "",
-    isRevealed ? "" : "dlp-card-hidden",
-  ]
-    .filter(Boolean)
-    .join(" ");
-
   const developerSubtitle =
-    isSplit && (preview?.developers?.length || preview?.releaseYear)
-      ? [preview?.developers?.[0], preview?.releaseYear].filter(Boolean).join(" · ")
+    preview?.developers?.length || preview?.releaseYear
+      ? [preview?.developers?.[0], preview?.releaseYear]
+          .filter(Boolean)
+          .join(" · ")
       : null;
 
-  // In Split-Screen mode, move controller shortcuts into Steam's bottom bar when space is available
-  // (freeing vertical space inside the inspector for game details).
   const renderHintsInFooterBar = Boolean(
-    isSplit && isRevealed && settings.showControlHints && footerHintsSlot
+    settings.showControlHints && footerHintsSlot
   );
-
   const descriptionText = preview?.shortDescription || fallbackNotice;
-
   const hasFooterBarHints = Boolean(
     (settings.autoPlayTrailer && hasTrailerCandidate && muteShortcutLabel) ||
       (hasMultipleMediaModes && mediaCycleShortcutLabel) ||
       toggleShortcutLabel
   );
+  const showAchievementsRow = Boolean(
+    settings.showAchievements &&
+      !isNonSteam &&
+      achievements &&
+      achievements.total > 0
+  );
+  const showInCardHints = Boolean(
+    settings.showControlHints && !renderHintsInFooterBar
+  );
 
   return (
     <>
-      {settings.dimBackground && !isSplit && isRevealed && (
-        <div className="dlp-backdrop" aria-hidden="true" />
-      )}
       {renderHintsInFooterBar && footerHintsSlot && hasFooterBarHints && (
         <div
           className="dlp-footer-bar-hints"
@@ -426,17 +282,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           )}
         </div>
       )}
+
       <div
-        ref={cardRef}
-        className={cardClassNames}
-        aria-hidden={!isRevealed}
+        className="dlp-card dlp-card-split"
         style={{
           left: `${pos.left}px`,
           top: `${pos.top}px`,
           width: `${pos.width}px`,
-          ...(pos.maxHeight ? { maxHeight: `${pos.maxHeight}px` } : {}),
-          ...(pos.height !== null ? { height: `${pos.height}px` } : {}),
-          transformOrigin: `${pos.originX} ${pos.originY}`,
+          height: `${pos.height}px`,
         }}
       >
         <TrailerPlayer
@@ -448,23 +301,19 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           mediaCycleIndex={mediaCycleIndex}
           fallbackTitle={title}
           autoPlay={settings.autoPlayTrailer && !isNonSteam}
-          muted={effectiveMuted || !isRevealed}
+          muted={effectiveMuted}
           muteShortcutLabel={muteShortcutLabel}
           deckBadge={deckBadge}
           protonBadge={protonBadge}
           volume={settings.trailerVolume}
           maxResolution={settings.maxResolution}
-          docked={isDocked || isSplit}
-          onReadyStateChange={setTrailerState}
+          docked
         />
 
         <div className="dlp-body">
           <div className="dlp-body-top">
             <div className="dlp-header-row">
               <h3 className="dlp-title">{title}</h3>
-              {!isSplit && preview?.releaseYear && (
-                <span className="dlp-year">{preview.releaseYear}</span>
-              )}
             </div>
 
             {developerSubtitle && (
@@ -496,62 +345,51 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                 </div>
               )}
 
-            {settings.descriptionLines > 0 &&
+            {settings.showDescription &&
               (isLoading ? (
-                <div style={{ display: "flex", flexDirection: "column", gap: "5px" }}>
+                <div
+                  style={{ display: "flex", flexDirection: "column", gap: "6px" }}
+                >
                   <div className="dlp-shimmer" style={{ width: "96%" }} />
-                  <div className="dlp-shimmer" style={{ width: "78%" }} />
+                  <div className="dlp-shimmer" style={{ width: "84%" }} />
+                  <div className="dlp-shimmer" style={{ width: "72%" }} />
                 </div>
-              ) : isSplit ? (
+              ) : descriptionText ? (
                 <AutoScrollDescription
                   text={descriptionText}
                   resetKey={`${target.appId}-${settings.splitWidth}`}
-                  active={isRevealed}
+                  active
                 />
-              ) : (
-                <p
-                  className="dlp-description"
-                  style={{ WebkitLineClamp: settings.descriptionLines }}
-                >
-                  {descriptionText}
-                </p>
-              ))}
+              ) : null)}
           </div>
 
-          {((settings.showAchievements &&
-            !isNonSteam &&
-            achievements &&
-            achievements.total > 0) ||
-            (settings.showControlHints && !renderHintsInFooterBar)) && (
+          {(showAchievementsRow || showInCardHints) && (
             <div className="dlp-footer-stack">
-              {settings.showAchievements &&
-                !isNonSteam &&
-                achievements &&
-                achievements.total > 0 && (
-                  <div
-                    className={`dlp-achievements${
-                      achievements.percent === 100 ? " dlp-ach-complete" : ""
-                    }`}
-                  >
-                    <span className="dlp-ach-label">
-                      <FaTrophy size={10} />
-                      <span>
-                        {achievements.achieved}/{achievements.total}
-                      </span>
+              {showAchievementsRow && achievements && (
+                <div
+                  className={`dlp-achievements${
+                    achievements.percent === 100 ? " dlp-ach-complete" : ""
+                  }`}
+                >
+                  <span className="dlp-ach-label">
+                    <FaTrophy size={10} />
+                    <span>
+                      {achievements.achieved}/{achievements.total}
                     </span>
-                    <div className="dlp-ach-bar">
-                      <div
-                        className="dlp-ach-fill"
-                        style={{ width: `${achievements.percent}%` }}
-                      />
-                    </div>
-                    <span className="dlp-ach-percent">
-                      {achievements.percent}%
-                    </span>
+                  </span>
+                  <div className="dlp-ach-bar">
+                    <div
+                      className="dlp-ach-fill"
+                      style={{ width: `${achievements.percent}%` }}
+                    />
                   </div>
-                )}
+                  <span className="dlp-ach-percent">
+                    {achievements.percent}%
+                  </span>
+                </div>
+              )}
 
-              {settings.showControlHints && !renderHintsInFooterBar && (
+              {showInCardHints && (
                 <div className="dlp-hints-bar">
                   <span className="dlp-hint-item">
                     <span className="dlp-badge-key">A</span>

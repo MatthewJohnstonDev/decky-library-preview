@@ -1,19 +1,20 @@
 # Library Preview (Decky Loader Plugin)
 
-A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Press **`R3`** inside Steam's Library, Home, or Wishlist Browser to slide open a **Split-Screen Side Inspector** that narrows Steam's grid cleanly to the left and displays a full-height trailer, store summary, Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, library status, and achievements flush on the right—with zero overlap.
+A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Press **`R3`** inside Steam's Library, Home, or Wishlist Browser to toggle a **Split-Screen Side Inspector** that narrows Steam's grid cleanly to the left and displays a full-height trailer, auto-scrolling store description, Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, library status, and achievements flush on the right—with zero overlap.
 
 ## Features
 
-- **True Split-Screen Side Inspector (`R3` Toggle)**:
-  - Narrows Steam's real Library/Home container cleanly to the left (~64% width) so Steam's own tabs, collections, search, filters, and virtualized game grid reflow natively with **zero covered game cards**.
-  - Renders a flush, full-height inspector pane on the right (~36% width, configurable `340–620 px`) with a large crisp 16:9 trailer stage, developer & year subtitle, readable 5-line store description, scannable stat strip, achievements bar, and footer control hints.
-  - Classic **Docked Wide Bar** (`Auto Top/Bottom`, `Bottom`, `Top`) and floating modes (`Beside Card`, `Over Card`, `Center`, corners) remain available in QAM settings.
+- **Shortcut-Toggled Split-Screen Side Inspector (`R3`)**:
+  - Press **`R3`** (configurable to `L3` or `Y`) on any focused game card to open or close the inspector—casual browsing stays 100% untouched until you invoke it.
+  - Narrows Steam's real Library/Home container cleanly to the left while docking a slim, full-height inspector flush on the right (`380 px` default, configurable `280–560 px`).
+  - Unifies Steam's top Header bar background seamlessly across the full screen and places controller shortcuts (`Y MUTE`, `L3 NEXT MEDIA`, `R3 CLOSE PREVIEW`) directly into Steam's bottom bar.
 - **Sticky Backlog Browse Session**:
-  - Defaults to **Press Shortcut Only (`R3`)** with a subtle bottom-right prompt hint so casual browsing stays 100% untouched (or switch to `Shortcut + Auto-Hover` / `Auto-Hover Only`).
-  - Once open, **D-pad flicking, scrolling, and switching Library tabs keep the inspector open and update smoothly in place** (~180 ms debounce). Press **`R3`** again to collapse back to full-width Library.
+  - Once open, **D-pad flicking, scrolling, and switching Library tabs keep the inspector open and update smoothly in place** (~180 ms debounce). Press **`R3`** again to return to full-width Library.
+- **Full-Height Auto-Scrolling Description**:
+  - Descriptions automatically fill all remaining vertical space underneath the metadata and slowly auto-scroll with soft edge fades whenever a game's summary exceeds the available height.
 - **Multi-Trailer & Screenshot Cycling (`L3`) + Live Audio (`Y`)**:
-  - Streams HLS / MP4 / WebM trailers with smooth crossfade over instant header artwork and auto-fading status badges.
-  - Press **`L3`** (configurable) to skip past logo intros to additional trailers or the screenshot slideshow, and **`Y`** to mute/unmute live.
+  - Edge-to-edge 16:9 HLS / MP4 / WebM trailer playback with smooth crossfade over instant header artwork and auto-fading status badges.
+  - Press **`L3`** (configurable) to skip to additional trailers or the screenshot slideshow, and **`Y`** to mute/unmute live.
 - **Clean Scannable Metadata**:
   - **Steam Deck Verified + ProtonDB** compatibility badges on the media frame.
   - **Single inline stat strip** combining Steam Reviews, Metacritic, HowLongToBeat times, and optional local Library Status (`Installed · 18 GB`, `Unplayed`, or playtime).

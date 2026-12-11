@@ -101,35 +101,6 @@ export function formatHltbDisplay(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-/**
- * Compute when to begin speculative preloading (metadata + HLTB + poster artwork)
- * while the user rests on a library card before the full hover delay expires.
- * Returns null if the configured hover delay is too short to benefit.
- */
-export function computePreloadDelayMs(hoverDelayMs: number): number | null {
-  if (!Number.isFinite(hoverDelayMs) || hoverDelayMs <= 450) {
-    return null;
-  }
-  return Math.max(300, Math.min(450, Math.floor(hoverDelayMs * 0.35)));
-}
-
-/**
- * Compute when to silently mount and pre-buffer the trailer player before the full
- * hover delay expires so the first video frame is already decoded on reveal.
- */
-export function computeVideoPrebufferDelayMs(
-  hoverDelayMs: number,
-  waitForTrailerReady: boolean
-): number | null {
-  if (!waitForTrailerReady || !Number.isFinite(hoverDelayMs) || hoverDelayMs <= 450) {
-    return null;
-  }
-  if (hoverDelayMs >= 900) {
-    return Math.max(450, hoverDelayMs - 600);
-  }
-  return Math.max(300, Math.floor(hoverDelayMs * 0.5));
-}
-
 export function computeAchievementProgress(
   achieved: number,
   total: number
