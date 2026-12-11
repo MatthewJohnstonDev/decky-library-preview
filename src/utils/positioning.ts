@@ -23,8 +23,9 @@ const DEFAULT_TOP_SAFE_MARGIN = 48;
 const DEFAULT_BOTTOM_SAFE_MARGIN = 48;
 const DEFAULT_HORIZONTAL_MARGIN = 16;
 const BESIDE_CARD_GAP = 14;
-const DOCK_DEFAULT_HEIGHT = 220;
-const DOCK_CLEARANCE_BUFFER = 18;
+const DOCK_DEFAULT_HEIGHT = 212;
+const DOCK_FLIP_TOP_RATIO = 0.55;
+const DOCK_FLIP_BOTTOM_RATIO = 0.45;
 
 export function isDockedPosition(position: CardPositionMode | undefined): boolean {
   return (
@@ -35,40 +36,34 @@ export function isDockedPosition(position: CardPositionMode | undefined): boolea
 }
 
 /**
- * Choose top or bottom dock side with hysteresis so the docked bar never covers
- * the focused game card and avoids jittery flipping on middle library rows.
+ * Choose top or bottom dock side using anchor vertical midpoint with a central
+ * deadband [45%, 55%] of viewport height. Because the two flip thresholds are
+ * strictly separated, this is mathematically immune to top<->bottom oscillation
+ * even when a tall game card sits right in the middle of an 800p screen.
  */
 export function resolveDockSide(
   anchor: RectBox,
   viewport: ViewportSize,
-  dockHeight: number,
+  _dockHeight: number,
   position: CardPositionMode,
   previousDockSide?: DockSide | null,
-  topSafe = DEFAULT_TOP_SAFE_MARGIN,
-  bottomSafe = DEFAULT_BOTTOM_SAFE_MARGIN
+  _topSafe = DEFAULT_TOP_SAFE_MARGIN,
+  _bottomSafe = DEFAULT_BOTTOM_SAFE_MARGIN
 ): DockSide {
   if (position === "dock_top") return "top";
   if (position === "dock_bottom") return "bottom";
 
-  const bottomDockTopEdge = viewport.height - bottomSafe - dockHeight - DOCK_CLEARANCE_BUFFER;
-  const topDockBottomEdge = topSafe + dockHeight + DOCK_CLEARANCE_BUFFER;
+  const vh = Math.max(1, viewport.height);
+  const anchorCenterY = anchor.top + anchor.height / 2;
+  const centerRatio = anchorCenterY / vh;
 
-  if (previousDockSide === "bottom") {
-    return anchor.bottom > bottomDockTopEdge ? "top" : "bottom";
-  }
-  if (previousDockSide === "top") {
-    return anchor.top < topDockBottomEdge ? "bottom" : "top";
-  }
-
-  if (anchor.bottom > bottomDockTopEdge) {
+  if (centerRatio >= DOCK_FLIP_TOP_RATIO) {
     return "top";
   }
-  if (anchor.top < topDockBottomEdge) {
+  if (centerRatio <= DOCK_FLIP_BOTTOM_RATIO) {
     return "bottom";
   }
-
-  const anchorCenterY = anchor.top + anchor.height / 2;
-  return anchorCenterY > viewport.height * 0.56 ? "top" : "bottom";
+  return previousDockSide ?? "bottom";
 }
 
 /**
@@ -91,10 +86,7 @@ export function computePreviewPosition(
     const maxDockWidth = Math.max(520, viewport.width - sideMargin * 2);
     const desiredDockWidth = options.dockWidth ?? 840;
     const width = Math.min(Math.max(520, desiredDockWidth), maxDockWidth);
-    const height = Math.min(
-      Math.max(196, options.estimatedHeight ?? DOCK_DEFAULT_HEIGHT),
-      Math.min(270, availableHeight)
-    );
+    const height = Math.min(DOCK_DEFAULT_HEIGHT, availableHeight);
     const dockSide = resolveDockSide(
       anchor,
       viewport,
@@ -114,8 +106,8 @@ export function computePreviewPosition(
       left,
       top,
       width: Math.round(width),
-      height: null,
-      maxHeight: Math.round(Math.min(270, availableHeight)),
+      height: Math.round(height),
+      maxHeight: Math.round(height),
       originX: "center",
       originY: dockSide,
       layoutMode: "docked",

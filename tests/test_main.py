@@ -14,6 +14,11 @@ if str(PROJECT_ROOT) not in sys.path:
 
 
 def install_mock_decky(settings_dir: str, runtime_dir: str) -> types.ModuleType:
+    existing = sys.modules.get("decky")
+    if isinstance(existing, types.ModuleType):
+        existing.DECKY_PLUGIN_SETTINGS_DIR = settings_dir
+        existing.DECKY_PLUGIN_RUNTIME_DIR = runtime_dir
+        return existing
     mock_decky = types.ModuleType("decky")
     mock_decky.DECKY_PLUGIN_SETTINGS_DIR = settings_dir
     mock_decky.DECKY_PLUGIN_RUNTIME_DIR = runtime_dir
@@ -275,6 +280,35 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(reloaded["showGenres"])
         finally:
             await reloaded_plugin._unload()
+
+    async def test_legacy_v1_settings_migrate_once_to_dock_auto(self) -> None:
+        # Write a legacy v1.1.6 settings.json (no settingsVersion)
+        self.plugin.settings_file.write_text(
+            '{"enabled": true, "cardPosition": "over_card", "waitForTrailerReady": true, "hoverDelayMs": 1500}',
+            encoding="utf-8",
+        )
+        migrated_plugin = main.Plugin()
+        await migrated_plugin._main()
+        try:
+            s = await migrated_plugin.get_settings()
+            self.assertEqual(s["settingsVersion"], 2)
+            self.assertEqual(s["cardPosition"], "dock_auto")
+            self.assertFalse(s["waitForTrailerReady"])
+            self.assertEqual(s["hoverDelayMs"], 1200)
+
+            # Once on v2, explicitly choosing over_card again is preserved across restarts
+            await migrated_plugin.save_settings({"cardPosition": "over_card"})
+        finally:
+            await migrated_plugin._unload()
+
+        second_plugin = main.Plugin()
+        await second_plugin._main()
+        try:
+            s2 = await second_plugin.get_settings()
+            self.assertEqual(s2["settingsVersion"], 2)
+            self.assertEqual(s2["cardPosition"], "over_card")
+        finally:
+            await second_plugin._unload()
 
     async def test_non_steam_app_id_short_circuits(self) -> None:
         res = await self.plugin.get_game_preview(2500000000)

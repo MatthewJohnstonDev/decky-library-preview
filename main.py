@@ -45,7 +45,10 @@ CARD_HEIGHT_MODES = ("auto", "manual")
 SHORTCUT_MODES = ("y", "l3", "r3", "none")
 MUTE_SHORTCUTS = SHORTCUT_MODES
 
+SETTINGS_SCHEMA_VERSION = 2
+
 DEFAULT_SETTINGS: Dict[str, Any] = {
+    "settingsVersion": SETTINGS_SCHEMA_VERSION,
     "enabled": True,
     "triggerMode": "hybrid",
     "toggleShortcut": "r3",
@@ -519,11 +522,17 @@ class Plugin:
 
     def _load_settings_from_disk(self) -> Dict[str, Any]:
         merged = dict(DEFAULT_SETTINGS)
+        migrated = False
         if self.settings_file.exists():
             try:
                 with open(self.settings_file, "r", encoding="utf-8") as fh:
                     raw = json.load(fh)
                 if isinstance(raw, dict):
+                    raw_version = 1
+                    try:
+                        raw_version = int(raw.get("settingsVersion") or 1)
+                    except (TypeError, ValueError):
+                        raw_version = 1
                     for key in DEFAULT_SETTINGS:
                         if key in raw:
                             merged[key] = raw[key]
@@ -536,8 +545,27 @@ class Plugin:
                         merged["cardHeight"] = max(240, min(720, old_h)) if old_h > 0 else 440
                     elif int(merged.get("cardHeight") or 0) <= 0:
                         merged["cardHeight"] = 440
+
+                    if raw_version < SETTINGS_SCHEMA_VERSION:
+                        # One-time v1 -> v2 upgrade: move default over_card users onto the new Docked Bar
+                        if merged.get("cardPosition") == "over_card":
+                            merged["cardPosition"] = "dock_auto"
+                        if raw.get("waitForTrailerReady") is True and "triggerMode" not in raw:
+                            merged["waitForTrailerReady"] = False
+                        if merged.get("hoverDelayMs") == 1500 and "triggerMode" not in raw:
+                            merged["hoverDelayMs"] = 1200
+                        merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
+                        migrated = True
             except Exception as exc:
                 decky.logger.error(f"Failed to load settings: {exc}")
+        merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
+        if migrated:
+            try:
+                self.settings_file.parent.mkdir(parents=True, exist_ok=True)
+                with open(self.settings_file, "w", encoding="utf-8") as fh:
+                    json.dump(merged, fh, indent=2)
+            except Exception as exc:
+                decky.logger.warning(f"Failed to persist migrated settings: {exc}")
         return merged
 
     def _sanitize_settings(self, new_settings: Dict[str, Any]) -> Dict[str, Any]:
@@ -616,6 +644,7 @@ class Plugin:
             mode = str(new_settings["hltbDisplay"])
             merged["hltbDisplay"] = mode if mode in HLTB_MODES else "main"
 
+        merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
         return merged
 
     async def get_settings(self) -> Dict[str, Any]:

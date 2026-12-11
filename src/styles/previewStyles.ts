@@ -93,15 +93,9 @@ export const PREVIEW_STYLES = `
 .dlp-card-docked {
   flex-direction: row;
   align-items: stretch;
-  min-height: 204px;
   transition: top 180ms cubic-bezier(0.2, 0.85, 0.3, 1);
-  transform: translateY(10px);
-  animation: dlp-dock-enter-bottom 190ms cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
-}
-
-.dlp-card-docked-top {
-  transform: translateY(-10px);
-  animation: dlp-dock-enter-top 190ms cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
+  transform: none;
+  animation: dlp-dock-fade-in 160ms ease forwards;
 }
 
 .dlp-card-hidden {
@@ -122,25 +116,12 @@ export const PREVIEW_STYLES = `
   }
 }
 
-@keyframes dlp-dock-enter-bottom {
+@keyframes dlp-dock-fade-in {
   from {
     opacity: 0;
-    transform: translateY(12px);
   }
   to {
     opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-@keyframes dlp-dock-enter-top {
-  from {
-    opacity: 0;
-    transform: translateY(-12px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
   }
 }
 
@@ -155,10 +136,11 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-card-docked .dlp-media {
-  width: clamp(280px, 44%, 392px);
+  width: clamp(280px, 44%, 376px);
+  height: 100%;
   flex: 0 0 auto;
-  aspect-ratio: 16 / 9;
-  min-height: 204px;
+  aspect-ratio: auto;
+  min-height: 0;
   border-right: 1px solid rgba(255, 255, 255, 0.08);
 }
 

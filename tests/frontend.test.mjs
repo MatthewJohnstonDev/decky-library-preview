@@ -502,13 +502,27 @@ test("Docked bar positioning auto-flips top/bottom with hysteresis and supports 
   assert.equal(dockedTop.top, 54);
 
   // Hysteresis keeps the previous side when card is safely in the middle band
-  const middleCard = { left: 100, top: 300, width: 180, height: 200, right: 280, bottom: 500 };
+  // AND never oscillates even when a tall 270px card overlaps both top and bottom dock zones
+  const middleCard = { left: 100, top: 265, width: 180, height: 270, right: 280, bottom: 535 };
+  let side = null;
+  const seenSides = [];
+  for (let i = 0; i < 10; i += 1) {
+    const pos = computePreviewPosition(middleCard, viewport, {
+      cardWidth: 380,
+      dockWidth: 840,
+      position: "dock_auto",
+      previousDockSide: side,
+    });
+    side = pos.dockSide;
+    seenSides.push(side);
+  }
+  assert.equal(new Set(seenSides).size, 1);
   assert.equal(
-    resolveDockSide(middleCard, viewport, 220, "dock_auto", "bottom"),
+    resolveDockSide(middleCard, viewport, 212, "dock_auto", "bottom"),
     "bottom"
   );
   assert.equal(
-    resolveDockSide(middleCard, viewport, 220, "dock_auto", "top"),
+    resolveDockSide(middleCard, viewport, 212, "dock_auto", "top"),
     "top"
   );
 

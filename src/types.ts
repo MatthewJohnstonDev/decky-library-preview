@@ -16,6 +16,7 @@ export type ShortcutMode = "y" | "l3" | "r3" | "none";
 export type MuteShortcutMode = ShortcutMode;
 
 export interface PluginSettings {
+  settingsVersion?: number;
   enabled: boolean;
   triggerMode: TriggerMode;
   toggleShortcut: ShortcutMode;
@@ -50,6 +51,7 @@ export interface PluginSettings {
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
+  settingsVersion: 2,
   enabled: true,
   triggerMode: "hybrid",
   toggleShortcut: "r3",

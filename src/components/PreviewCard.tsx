@@ -65,6 +65,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   }, [target.appId, settings.cardWidth, settings.dockWidth, settings.cardPosition]);
 
   useLayoutEffect(() => {
+    if (isDocked) return;
     const el = cardRef.current;
     if (!el) return;
 
@@ -122,7 +123,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
 
   useEffect(() => {
     onDockSideChange?.(pos.dockSide ?? null);
-  }, [pos.dockSide, onDockSideChange]);
+  }, [pos.dockSide]);
 
   const isLoading = preview === null || preview.status === "loading";
   const isNonSteam =

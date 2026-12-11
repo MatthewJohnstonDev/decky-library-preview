@@ -662,8 +662,10 @@ class PreviewController {
     if (!styleEl) {
       styleEl = spDoc.createElement("style");
       styleEl.id = PREVIEW_STYLE_ELEMENT_ID;
-      styleEl.textContent = PREVIEW_STYLES;
       spDoc.head.appendChild(styleEl);
+    }
+    if (styleEl.textContent !== PREVIEW_STYLES) {
+      styleEl.textContent = PREVIEW_STYLES;
     }
 
     let rootEl = spDoc.getElementById(PORTAL_ROOT_ID) as HTMLElement | null;
