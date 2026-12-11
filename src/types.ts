@@ -2,6 +2,7 @@ export type TrailerResolution = 360 | 480 | 720 | 1080;
 export type HltbDisplayMode = "off" | "main" | "main_extra" | "completionist" | "all";
 export type TriggerMode = "hybrid" | "manual" | "auto";
 export type CardPositionMode =
+  | "split_right"
   | "dock_auto"
   | "dock_bottom"
   | "dock_top"
@@ -32,6 +33,7 @@ export interface PluginSettings {
   showOnHome: boolean;
   showOnLibrary: boolean;
   showOnWishlist: boolean;
+  splitWidth: number;
   dockWidth: number;
   cardWidth: number;
   cardHeightMode: CardHeightMode;
@@ -51,9 +53,9 @@ export interface PluginSettings {
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
-  settingsVersion: 2,
+  settingsVersion: 3,
   enabled: true,
-  triggerMode: "hybrid",
+  triggerMode: "manual",
   toggleShortcut: "r3",
   mediaCycleShortcut: "l3",
   showTriggerPrompt: true,
@@ -67,12 +69,13 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   showOnHome: true,
   showOnLibrary: true,
   showOnWishlist: true,
+  splitWidth: 460,
   dockWidth: 840,
   cardWidth: 380,
   cardHeightMode: "auto",
   cardHeight: 440,
-  cardPosition: "dock_auto",
-  descriptionLines: 3,
+  cardPosition: "split_right",
+  descriptionLines: 5,
   dimBackground: false,
   showGenres: false,
   showAchievements: true,
@@ -189,7 +192,7 @@ export interface PositionedRect {
   maxHeight?: number;
   originX: "left" | "center" | "right";
   originY: "top" | "center" | "bottom";
-  layoutMode: "docked" | "floating";
+  layoutMode: "split" | "docked" | "floating";
   dockSide?: DockSide;
 }
 

@@ -1,5 +1,9 @@
 export const PREVIEW_STYLE_ELEMENT_ID = "decky-library-preview-styles";
 
+export function buildPreviewStyles(splitActiveCss = ""): string {
+  return `${splitActiveCss}\n${PREVIEW_STYLES}`;
+}
+
 export const PREVIEW_STYLES = `
 #decky-library-preview-root {
   position: fixed;
@@ -98,6 +102,28 @@ export const PREVIEW_STYLES = `
   animation: dlp-dock-fade-in 160ms ease forwards;
 }
 
+.dlp-card-split {
+  flex-direction: column;
+  border-radius: 0;
+  border: none;
+  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  background: linear-gradient(180deg, #171e2b 0%, #0e131d 100%);
+  box-shadow: -14px 0 36px rgba(0, 0, 0, 0.45);
+  transform: translateX(16px);
+  animation: dlp-split-enter 180ms cubic-bezier(0.2, 0.85, 0.3, 1) forwards;
+}
+
+@keyframes dlp-split-enter {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
 .dlp-card-hidden {
   opacity: 0 !important;
   visibility: hidden !important;
@@ -142,6 +168,25 @@ export const PREVIEW_STYLES = `
   aspect-ratio: auto;
   min-height: 0;
   border-right: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.dlp-card-split .dlp-media {
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  flex: 0 0 auto;
+  min-height: 190px;
+}
+
+.dlp-card-split .dlp-media::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 44px;
+  background: linear-gradient(180deg, rgba(23, 30, 43, 0) 0%, rgba(23, 30, 43, 0.92) 100%);
+  pointer-events: none;
+  z-index: 1;
 }
 
 .dlp-card-fixed-height .dlp-media {
@@ -235,6 +280,48 @@ export const PREVIEW_STYLES = `
   padding: 13px 16px 11px;
   justify-content: space-between;
   gap: 6px;
+}
+
+.dlp-card-split .dlp-body {
+  padding: 14px 20px 14px;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.dlp-card-split .dlp-body-top {
+  gap: 9px;
+}
+
+.dlp-card-split .dlp-title {
+  font-size: 20px;
+  line-height: 1.2;
+  -webkit-line-clamp: 2;
+}
+
+.dlp-subtitle {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: #8b9bb0;
+  margin-top: -3px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dlp-card-split .dlp-stat-strip {
+  font-size: 12.2px;
+  gap: 6px 8px;
+}
+
+.dlp-card-split .dlp-description {
+  font-size: 13px;
+  line-height: 1.5;
+  color: #cdd8e4;
+}
+
+.dlp-card-split .dlp-hints-bar {
+  padding-top: 8px;
+  font-size: 11px;
 }
 
 .dlp-body-top {

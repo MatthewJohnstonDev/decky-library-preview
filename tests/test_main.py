@@ -182,7 +182,8 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
     async def test_settings_persistence_and_clamping(self) -> None:
         defaults = await self.plugin.get_settings()
         self.assertTrue(defaults["enabled"])
-        self.assertEqual(defaults["triggerMode"], "hybrid")
+        self.assertEqual(defaults["settingsVersion"], 3)
+        self.assertEqual(defaults["triggerMode"], "manual")
         self.assertEqual(defaults["toggleShortcut"], "r3")
         self.assertEqual(defaults["mediaCycleShortcut"], "l3")
         self.assertTrue(defaults["showTriggerPrompt"])
@@ -191,17 +192,20 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(defaults["showLibraryStatus"])
         self.assertTrue(defaults["showControlHints"])
         self.assertTrue(defaults["showOnWishlist"])
-        self.assertEqual(defaults["cardPosition"], "dock_auto")
+        self.assertEqual(defaults["cardPosition"], "split_right")
+        self.assertEqual(defaults["splitWidth"], 460)
         self.assertEqual(defaults["dockWidth"], 840)
+        self.assertEqual(defaults["descriptionLines"], 5)
         self.assertEqual(defaults["hoverDelayMs"], 1200)
 
         saved = await self.plugin.save_settings(
             {
-                "triggerMode": "manual",
+                "triggerMode": "hybrid",
                 "toggleShortcut": "l3",
                 "mediaCycleShortcut": "r3",
                 "showTriggerPrompt": False,
                 "hoverDelayMs": 99999,
+                "splitWidth": 900,
                 "dockWidth": 1500,
                 "cardWidth": 100,
                 "cardHeightMode": "manual",
@@ -223,7 +227,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
                 "maxResolution": 720,
             }
         )
-        self.assertEqual(saved["triggerMode"], "manual")
+        self.assertEqual(saved["triggerMode"], "hybrid")
         self.assertEqual(saved["toggleShortcut"], "l3")
         self.assertEqual(saved["mediaCycleShortcut"], "r3")
         self.assertFalse(saved["showTriggerPrompt"])
@@ -237,6 +241,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(saved["showControlHints"])
         self.assertFalse(saved["showOnWishlist"])
         self.assertEqual(saved["hoverDelayMs"], 5000)
+        self.assertEqual(saved["splitWidth"], 620)
         self.assertEqual(saved["dockWidth"], 1160)
         self.assertEqual(saved["cardWidth"], 280)
         self.assertEqual(saved["cardHeightMode"], "manual")
@@ -252,20 +257,22 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             "triggerMode": "invalid",
             "toggleShortcut": "invalid",
             "mediaCycleShortcut": "invalid",
+            "splitWidth": 100,
             "dockWidth": 100,
             "cardWidth": 880,
             "cardHeightMode": "invalid",
             "cardHeight": 50,
             "cardPosition": "invalid",
         })
-        self.assertEqual(wide["triggerMode"], "hybrid")
+        self.assertEqual(wide["triggerMode"], "manual")
         self.assertEqual(wide["toggleShortcut"], "r3")
         self.assertEqual(wide["mediaCycleShortcut"], "l3")
+        self.assertEqual(wide["splitWidth"], 340)
         self.assertEqual(wide["dockWidth"], 560)
         self.assertEqual(wide["cardWidth"], 880)
         self.assertEqual(wide["cardHeightMode"], "auto")
         self.assertEqual(wide["cardHeight"], 240)
-        self.assertEqual(wide["cardPosition"], "dock_auto")
+        self.assertEqual(wide["cardPosition"], "split_right")
 
         # Reload into a fresh Plugin instance to verify disk persistence
         reloaded_plugin = main.Plugin()
@@ -275,28 +282,31 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(reloaded["hoverDelayMs"], 5000)
             self.assertEqual(reloaded["maxResolution"], 720)
             self.assertEqual(reloaded["cardWidth"], 880)
+            self.assertEqual(reloaded["splitWidth"], 340)
             self.assertEqual(reloaded["dockWidth"], 560)
             self.assertTrue(reloaded["dimBackground"])
             self.assertTrue(reloaded["showGenres"])
         finally:
             await reloaded_plugin._unload()
 
-    async def test_legacy_v1_settings_migrate_once_to_dock_auto(self) -> None:
+    async def test_legacy_v1_settings_migrate_once_to_split_right(self) -> None:
         # Write a legacy v1.1.6 settings.json (no settingsVersion)
         self.plugin.settings_file.write_text(
-            '{"enabled": true, "cardPosition": "over_card", "waitForTrailerReady": true, "hoverDelayMs": 1500}',
+            '{"enabled": true, "cardPosition": "over_card", "waitForTrailerReady": true, "hoverDelayMs": 1500, "descriptionLines": 3}',
             encoding="utf-8",
         )
         migrated_plugin = main.Plugin()
         await migrated_plugin._main()
         try:
             s = await migrated_plugin.get_settings()
-            self.assertEqual(s["settingsVersion"], 2)
-            self.assertEqual(s["cardPosition"], "dock_auto")
+            self.assertEqual(s["settingsVersion"], 3)
+            self.assertEqual(s["cardPosition"], "split_right")
+            self.assertEqual(s["triggerMode"], "manual")
             self.assertFalse(s["waitForTrailerReady"])
             self.assertEqual(s["hoverDelayMs"], 1200)
+            self.assertEqual(s["descriptionLines"], 5)
 
-            # Once on v2, explicitly choosing over_card again is preserved across restarts
+            # Once on v3, explicitly choosing over_card again is preserved across restarts
             await migrated_plugin.save_settings({"cardPosition": "over_card"})
         finally:
             await migrated_plugin._unload()
@@ -305,7 +315,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         await second_plugin._main()
         try:
             s2 = await second_plugin.get_settings()
-            self.assertEqual(s2["settingsVersion"], 2)
+            self.assertEqual(s2["settingsVersion"], 3)
             self.assertEqual(s2["cardPosition"], "over_card")
         finally:
             await second_plugin._unload()

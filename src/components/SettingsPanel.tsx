@@ -26,11 +26,11 @@ import type {
   TrailerResolution,
   TriggerMode,
 } from "../types";
-import { isDockedPosition } from "../utils/positioning";
+import { isDockedPosition, isSplitPosition } from "../utils/positioning";
 
 const TRIGGER_MODE_OPTIONS: DropdownOption[] = [
+  { data: "manual", label: "Press Shortcut Only (Recommended)" },
   { data: "hybrid", label: "Shortcut + Auto-Hover" },
-  { data: "manual", label: "Press Shortcut Only (On-Demand)" },
   { data: "auto", label: "Auto-Hover Only" },
 ];
 
@@ -47,6 +47,7 @@ const HEIGHT_MODE_OPTIONS: DropdownOption[] = [
 ];
 
 const POSITION_OPTIONS: DropdownOption[] = [
+  { data: "split_right", label: "Split-Screen Side Inspector (Right)" },
   { data: "dock_auto", label: "Docked Bar (Auto Top / Bottom)" },
   { data: "dock_bottom", label: "Docked Bar (Bottom)" },
   { data: "dock_top", label: "Docked Bar (Top)" },
@@ -131,6 +132,7 @@ export const SettingsPanel: React.FC = () => {
     RESOLUTION_OPTIONS.indexOf(settings.maxResolution)
   );
   const isDocked = isDockedPosition(settings.cardPosition);
+  const isSplit = isSplitPosition(settings.cardPosition);
 
   return (
     <div>
@@ -217,7 +219,7 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <DropdownItem
             label="Card Layout & Position"
-            description="Docked Bar stays anchored while you flick across games without covering neighbors."
+            description="Split-Screen narrows Steam's Library to the left and docks a full-height inspector on the right with zero overlap."
             layout="below"
             childrenContainerWidth="max"
             rgOptions={POSITION_OPTIONS}
@@ -228,7 +230,22 @@ export const SettingsPanel: React.FC = () => {
           />
         </PanelSectionRow>
 
-        {isDocked ? (
+        {isSplit ? (
+          <PanelSectionRow>
+            <SliderField
+              label="Inspector Width"
+              description="Width of the right-hand split inspector pane."
+              layout="below"
+              value={settings.splitWidth}
+              min={340}
+              max={620}
+              step={20}
+              showValue
+              valueSuffix=" px"
+              onChange={(splitWidth) => update({ splitWidth })}
+            />
+          </PanelSectionRow>
+        ) : isDocked ? (
           <PanelSectionRow>
             <SliderField
               label="Docked Bar Width"

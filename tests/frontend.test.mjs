@@ -4,6 +4,8 @@ import assert from "node:assert/strict";
 import {
   computePreviewPosition,
   isDockedPosition,
+  isSplitPosition,
+  isStickyPanelPosition,
   resolveDockSide,
 } from "../src/utils/positioning.ts";
 import {
@@ -469,6 +471,34 @@ test("clampMediaAspectRatio and computeMediaAspectRatio match trailer aspect rat
 
 test("Docked bar positioning auto-flips top/bottom with hysteresis and supports beside_card", () => {
   const viewport = { width: 1280, height: 800 };
+
+  assert.equal(isSplitPosition("split_right"), true);
+  assert.equal(isSplitPosition("dock_auto"), false);
+  assert.equal(isStickyPanelPosition("split_right"), true);
+  assert.equal(isStickyPanelPosition("dock_auto"), true);
+  assert.equal(isStickyPanelPosition("over_card"), false);
+
+  // Split-screen right inspector docks flush on the right edge between Steam header and footer
+  const splitPos = computePreviewPosition(
+    { left: 100, top: 120, width: 180, height: 260, right: 280, bottom: 380 },
+    viewport,
+    { cardWidth: 380, splitWidth: 460, position: "split_right" }
+  );
+  assert.equal(splitPos.layoutMode, "split");
+  assert.equal(splitPos.width, 460);
+  assert.equal(splitPos.height, 800 - 96);
+  assert.equal(splitPos.left, 1280 - 460);
+  assert.equal(splitPos.top, 48);
+  assert.equal(splitPos.originX, "right");
+
+  // Clamps excessively wide splitWidth to 50% of viewport
+  const clampedSplit = computePreviewPosition(
+    { left: 100, top: 120, width: 180, height: 260, right: 280, bottom: 380 },
+    viewport,
+    { cardWidth: 380, splitWidth: 900, position: "split_right" }
+  );
+  assert.equal(clampedSplit.width, 640);
+  assert.equal(clampedSplit.left, 640);
 
   assert.equal(isDockedPosition("dock_auto"), true);
   assert.equal(isDockedPosition("dock_bottom"), true);

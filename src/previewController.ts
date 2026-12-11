@@ -2,7 +2,7 @@ import { fetchCacheStats, fetchGamePreview, fetchHltbTime } from "./api";
 import { diagnosticsStore } from "./diagnosticsStore";
 import { settingsStore } from "./settingsStore";
 import {
-  PREVIEW_STYLES,
+  buildPreviewStyles,
   PREVIEW_STYLE_ELEMENT_ID,
 } from "./styles/previewStyles";
 import {
@@ -25,7 +25,19 @@ import {
   isNonSteamAppId,
   type FoundCardMatch,
 } from "./utils/appIdExtractor";
-import { isDockedPosition } from "./utils/positioning";
+import {
+  isSplitPosition,
+  isStickyPanelPosition,
+} from "./utils/positioning";
+import {
+  buildSplitActiveCss,
+  findSplitFallbackHost,
+  isInsideKnownSplitContainer,
+  resolveSteamSplitClasses,
+  SPLIT_ACTIVE_CLASS,
+  SPLIT_FALLBACK_HOST_ATTR,
+  SPLIT_WIDTH_CSS_VAR,
+} from "./utils/splitHost";
 import {
   closeSideMenusSafe,
   fetchAppAchievements,
@@ -157,6 +169,10 @@ class PreviewController {
   private settingsUnsub: (() => void) | null = null;
   private fallbackUnmount: (() => void) | null = null;
   private mountFallbackFn: FallbackMountFn | null = null;
+  private steamSplitClasses: string[] = [];
+  private splitFallbackHostEl: HTMLElement | null = null;
+  private splitWasActive = false;
+  private lastAppliedSplitWidth = 0;
 
   getState(): PreviewOverlayState {
     return this.state;
@@ -172,12 +188,109 @@ class PreviewController {
 
   private setState(patch: Partial<PreviewOverlayState>): void {
     this.state = { ...this.state, ...patch };
+    this.syncSplitLayout();
     for (const listener of this.listeners) {
       try {
         listener(this.state);
       } catch (err) {
         diagnosticsStore.update({ lastError: String(err) });
       }
+    }
+  }
+
+  private clearSplitFallbackHost(): void {
+    if (this.splitFallbackHostEl) {
+      try {
+        this.splitFallbackHostEl.removeAttribute(SPLIT_FALLBACK_HOST_ATTR);
+      } catch {
+        // Ignore detached node
+      }
+      this.splitFallbackHostEl = null;
+    }
+  }
+
+  private syncSplitLayout(): void {
+    const spWin = this.spWin;
+    const spDoc = spWin?.document;
+    const docEl = spDoc?.documentElement;
+    if (!spWin || !spDoc || !docEl) {
+      this.clearSplitFallbackHost();
+      this.splitWasActive = false;
+      this.lastAppliedSplitWidth = 0;
+      return;
+    }
+
+    const shouldBeSplit = Boolean(
+      this.started &&
+        this.state.settings.enabled &&
+        isSplitPosition(this.state.settings.cardPosition) &&
+        this.state.activeTarget !== null &&
+        this.state.activeRevealed
+    );
+
+    if (!shouldBeSplit) {
+      this.clearSplitFallbackHost();
+      if (this.splitWasActive) {
+        docEl.classList.remove(SPLIT_ACTIVE_CLASS);
+        docEl.style.removeProperty(SPLIT_WIDTH_CSS_VAR);
+        this.splitWasActive = false;
+        this.lastAppliedSplitWidth = 0;
+        window.requestAnimationFrame(() => {
+          try {
+            const EvtCtor = (spWin as Window & typeof globalThis).Event ?? Event;
+            spWin.dispatchEvent(new EvtCtor("resize"));
+          } catch {
+            // Ignore resize dispatch errors
+          }
+        });
+      }
+      return;
+    }
+
+    const vw = spWin.innerWidth || this.state.viewport.width || 1280;
+    const clampedWidth = Math.min(
+      Math.max(340, this.state.settings.splitWidth || 460),
+      Math.max(340, Math.round(vw * 0.5))
+    );
+
+    const targetEl = this.state.activeTarget?.element ?? null;
+    if (
+      targetEl &&
+      !isInsideKnownSplitContainer(targetEl, this.steamSplitClasses)
+    ) {
+      const nextHost = findSplitFallbackHost(
+        targetEl,
+        spDoc,
+        vw,
+        PORTAL_ROOT_ID
+      );
+      if (nextHost !== this.splitFallbackHostEl) {
+        this.clearSplitFallbackHost();
+        if (nextHost) {
+          nextHost.setAttribute(SPLIT_FALLBACK_HOST_ATTR, "1");
+          this.splitFallbackHostEl = nextHost;
+        }
+      }
+    } else {
+      this.clearSplitFallbackHost();
+    }
+
+    const changed =
+      !this.splitWasActive || this.lastAppliedSplitWidth !== clampedWidth;
+    docEl.style.setProperty(SPLIT_WIDTH_CSS_VAR, `${clampedWidth}px`);
+    docEl.classList.add(SPLIT_ACTIVE_CLASS);
+    this.splitWasActive = true;
+    this.lastAppliedSplitWidth = clampedWidth;
+
+    if (changed) {
+      window.requestAnimationFrame(() => {
+        try {
+          const EvtCtor = (spWin as Window & typeof globalThis).Event ?? Event;
+          spWin.dispatchEvent(new EvtCtor("resize"));
+        } catch {
+          // Ignore resize dispatch errors
+        }
+      });
     }
   }
 
@@ -656,6 +769,11 @@ class PreviewController {
       lastState: "attached",
     });
 
+    this.steamSplitClasses = resolveSteamSplitClasses();
+    const compiledStyles = buildPreviewStyles(
+      buildSplitActiveCss(this.steamSplitClasses)
+    );
+
     let styleEl = spDoc.getElementById(
       PREVIEW_STYLE_ELEMENT_ID
     ) as HTMLStyleElement | null;
@@ -664,8 +782,8 @@ class PreviewController {
       styleEl.id = PREVIEW_STYLE_ELEMENT_ID;
       spDoc.head.appendChild(styleEl);
     }
-    if (styleEl.textContent !== PREVIEW_STYLES) {
-      styleEl.textContent = PREVIEW_STYLES;
+    if (styleEl.textContent !== compiledStyles) {
+      styleEl.textContent = compiledStyles;
     }
 
     let rootEl = spDoc.getElementById(PORTAL_ROOT_ID) as HTMLElement | null;
@@ -1307,8 +1425,8 @@ class PreviewController {
       markUserInteracted();
       if (this.isTestPreview) return;
       this.pointerHoverMatch = null;
-      // In docked mode, keep the sticky preview open while the library grid scrolls!
-      if (isDockedPosition(this.state.settings.cardPosition) && this.state.sessionOpen) {
+      // In split or docked mode, keep the sticky preview open while the library grid scrolls!
+      if (isStickyPanelPosition(this.state.settings.cardPosition) && this.state.sessionOpen) {
         syncFocusWithRaf();
         return;
       }
@@ -1333,7 +1451,7 @@ class PreviewController {
         syncFocusWithRaf();
         return;
       }
-      if (this.state.activeTarget !== null && !isDockedPosition(this.state.settings.cardPosition)) {
+      if (this.state.activeTarget !== null && !isStickyPanelPosition(this.state.settings.cardPosition)) {
         this.dismissPreview("dismissed-input", true);
       }
     };
@@ -1422,7 +1540,7 @@ class PreviewController {
       }
 
       const current = this.state.activeTarget;
-      const docked = isDockedPosition(this.state.settings.cardPosition);
+      const stickyPanel = isStickyPanelPosition(this.state.settings.cardPosition);
       if (current) {
         if (hasBlockingModalOrMenu(spDoc)) {
           this.dismissPreview("watchdog-dismiss");
@@ -1430,7 +1548,7 @@ class PreviewController {
         }
         if (!current.element.isConnected) {
           const nextMatch = resolveFocusedMatch();
-          if (docked && nextMatch) {
+          if (stickyPanel && nextMatch) {
             scheduleMatch(nextMatch);
           } else {
             this.dismissPreview("watchdog-dismiss");
@@ -1443,7 +1561,7 @@ class PreviewController {
           Math.abs(nextRect.left - current.rect.left) > 12 ||
           Math.abs(nextRect.top - current.rect.top) > 12;
         if (moved) {
-          if (docked) {
+          if (stickyPanel) {
             this.setState({
               activeTarget: { ...current, rect: toRectBox(nextRect) },
             });
@@ -1508,6 +1626,11 @@ class PreviewController {
       spWin.removeEventListener("vgp_ondirection", handleUserPointerOrDirection, true);
       spWin.removeEventListener("blur", handleBlurDismiss);
       spWin.removeEventListener("resize", updateViewport);
+      this.clearSplitFallbackHost();
+      spDoc.documentElement?.classList.remove(SPLIT_ACTIVE_CLASS);
+      spDoc.documentElement?.style.removeProperty(SPLIT_WIDTH_CSS_VAR);
+      this.splitWasActive = false;
+      this.lastAppliedSplitWidth = 0;
       styleEl?.remove();
       rootEl?.remove();
     };

@@ -10,7 +10,11 @@ import type {
   PluginSettings,
   ViewportSize,
 } from "../types";
-import { computePreviewPosition, isDockedPosition } from "../utils/positioning";
+import {
+  computePreviewPosition,
+  isDockedPosition,
+  isSplitPosition,
+} from "../utils/positioning";
 import {
   formatHltbDisplay,
   formatLibraryStatusLabel,
@@ -59,13 +63,20 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   const [measuredHeight, setMeasuredHeight] = useState<number | null>(null);
 
   const isDocked = isDockedPosition(settings.cardPosition);
+  const isSplit = isSplitPosition(settings.cardPosition);
 
   useEffect(() => {
     setMeasuredHeight(null);
-  }, [target.appId, settings.cardWidth, settings.dockWidth, settings.cardPosition]);
+  }, [
+    target.appId,
+    settings.cardWidth,
+    settings.dockWidth,
+    settings.splitWidth,
+    settings.cardPosition,
+  ]);
 
   useLayoutEffect(() => {
-    if (isDocked) return;
+    if (isDocked || isSplit) return;
     const el = cardRef.current;
     if (!el) return;
 
@@ -112,9 +123,12 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
 
   const pos = computePreviewPosition(target.rect, viewport, {
     cardWidth: settings.cardWidth,
+    splitWidth: settings.splitWidth,
     dockWidth: settings.dockWidth,
     cardHeight:
-      !isDocked && settings.cardHeightMode === "manual" ? settings.cardHeight : 0,
+      !isDocked && !isSplit && settings.cardHeightMode === "manual"
+        ? settings.cardHeight
+        : 0,
     position: settings.cardPosition,
     previousDockSide,
     descriptionLines: settings.descriptionLines,
@@ -334,13 +348,19 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
 
   const cardClassNames = [
     "dlp-card",
+    isSplit ? "dlp-card-split" : "",
     isDocked ? "dlp-card-docked" : "",
     isDocked && pos.dockSide === "top" ? "dlp-card-docked-top" : "",
-    !isDocked && pos.height !== null ? "dlp-card-fixed-height" : "",
+    !isDocked && !isSplit && pos.height !== null ? "dlp-card-fixed-height" : "",
     isRevealed ? "" : "dlp-card-hidden",
   ]
     .filter(Boolean)
     .join(" ");
+
+  const developerSubtitle =
+    isSplit && (preview?.developers?.length || preview?.releaseYear)
+      ? [preview?.developers?.[0], preview?.releaseYear].filter(Boolean).join(" · ")
+      : null;
 
   return (
     <>
@@ -375,7 +395,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           protonBadge={protonBadge}
           volume={settings.trailerVolume}
           maxResolution={settings.maxResolution}
-          docked={isDocked}
+          docked={isDocked || isSplit}
           onReadyStateChange={setTrailerState}
         />
 
@@ -383,10 +403,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           <div className="dlp-body-top">
             <div className="dlp-header-row">
               <h3 className="dlp-title">{title}</h3>
-              {preview?.releaseYear && (
+              {!isSplit && preview?.releaseYear && (
                 <span className="dlp-year">{preview.releaseYear}</span>
               )}
             </div>
+
+            {developerSubtitle && (
+              <div className="dlp-subtitle">{developerSubtitle}</div>
+            )}
 
             {statItems.length > 0 ? (
               <div className="dlp-stat-strip">

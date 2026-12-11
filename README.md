@@ -1,21 +1,22 @@
 # Library Preview (Decky Loader Plugin)
 
-A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Open a sleek **Docked Wide Preview Bar** (or floating card) on Home, in the Library, or on Wishlist Browser to flick rapidly through games and see their trailers or screenshots alongside Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, compact library status, achievements, and short store descriptions.
+A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Press **`R3`** inside Steam's Library, Home, or Wishlist Browser to slide open a **Split-Screen Side Inspector** that narrows Steam's grid cleanly to the left and displays a full-height trailer, store summary, Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, library status, and achievements flush on the right—with zero overlap.
 
 ## Features
 
-- **Docked Wide Preview Bar (Auto Top / Bottom Flip)**: Renders a landscape preview bar with a 16:9 trailer on the left and clean store summary on the right. Automatically docks at the bottom when your cursor is in the upper half of the screen and flips smoothly to the top when you scroll down—never covering the game tile you're on. Classic floating modes (`Beside Focused Card`, `Over Focused Card`, `Center`, corners) are also included.
-- **Sticky Backlog Browse Session + Instant Shortcut (`R3`)**:
-  - Choose between **Shortcut + Auto-Hover**, **Press Shortcut Only (On-Demand)**, or **Auto-Hover Only**.
-  - Press **`R3`** (configurable) on any focused game to open or close the preview instantly—with an optional subtle prompt pill above Steam's footer bar.
-  - Once open, **D-pad flicking keeps the dock anchored and updates smoothly in place** (~180 ms debounce) so you can scan through dozens of backlog games without waiting on a hover timer every time.
-- **Trailers, Multi-Trailer & Screenshot Cycling (`L3`) + Audio Toggle (`Y`)**:
+- **True Split-Screen Side Inspector (`R3` Toggle)**:
+  - Narrows Steam's real Library/Home container cleanly to the left (~64% width) so Steam's own tabs, collections, search, filters, and virtualized game grid reflow natively with **zero covered game cards**.
+  - Renders a flush, full-height inspector pane on the right (~36% width, configurable `340–620 px`) with a large crisp 16:9 trailer stage, developer & year subtitle, readable 5-line store description, scannable stat strip, achievements bar, and footer control hints.
+  - Classic **Docked Wide Bar** (`Auto Top/Bottom`, `Bottom`, `Top`) and floating modes (`Beside Card`, `Over Card`, `Center`, corners) remain available in QAM settings.
+- **Sticky Backlog Browse Session**:
+  - Defaults to **Press Shortcut Only (`R3`)** with a subtle bottom-right prompt hint so casual browsing stays 100% untouched (or switch to `Shortcut + Auto-Hover` / `Auto-Hover Only`).
+  - Once open, **D-pad flicking, scrolling, and switching Library tabs keep the inspector open and update smoothly in place** (~180 ms debounce). Press **`R3`** again to collapse back to full-width Library.
+- **Multi-Trailer & Screenshot Cycling (`L3`) + Live Audio (`Y`)**:
   - Streams HLS / MP4 / WebM trailers with smooth crossfade over instant header artwork and auto-fading status badges.
-  - Press **`L3`** (configurable) to skip past logo intros to additional trailers or the screenshot slideshow, and **`Y`** to mute/unmute live (with persistent volume control).
+  - Press **`L3`** (configurable) to skip past logo intros to additional trailers or the screenshot slideshow, and **`Y`** to mute/unmute live.
 - **Clean Scannable Metadata**:
   - **Steam Deck Verified + ProtonDB** compatibility badges on the media frame.
   - **Single inline stat strip** combining Steam Reviews, Metacritic, HowLongToBeat times, and optional local Library Status (`Installed · 18 GB`, `Unplayed`, or playtime).
-  - Compact **Achievement Progress Bar** (gold at 100%) and optional subtle **Controller Hints** footer.
 
 ## Installation on Steam Deck
 

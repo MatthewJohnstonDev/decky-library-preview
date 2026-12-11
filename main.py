@@ -31,6 +31,7 @@ HLTB_CACHE_SCHEMA_VERSION = 2
 HLTB_MODES = ("off", "main", "main_extra", "completionist", "all")
 TRIGGER_MODES = ("hybrid", "manual", "auto")
 CARD_POSITIONS = (
+    "split_right",
     "dock_auto",
     "dock_bottom",
     "dock_top",
@@ -45,12 +46,12 @@ CARD_HEIGHT_MODES = ("auto", "manual")
 SHORTCUT_MODES = ("y", "l3", "r3", "none")
 MUTE_SHORTCUTS = SHORTCUT_MODES
 
-SETTINGS_SCHEMA_VERSION = 2
+SETTINGS_SCHEMA_VERSION = 3
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "settingsVersion": SETTINGS_SCHEMA_VERSION,
     "enabled": True,
-    "triggerMode": "hybrid",
+    "triggerMode": "manual",
     "toggleShortcut": "r3",
     "mediaCycleShortcut": "l3",
     "showTriggerPrompt": True,
@@ -64,12 +65,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "showOnHome": True,
     "showOnLibrary": True,
     "showOnWishlist": True,
+    "splitWidth": 460,
     "dockWidth": 840,
     "cardWidth": 380,
     "cardHeightMode": "auto",
     "cardHeight": 440,
-    "cardPosition": "dock_auto",
-    "descriptionLines": 3,
+    "cardPosition": "split_right",
+    "descriptionLines": 5,
     "dimBackground": False,
     "showGenres": False,
     "showAchievements": True,
@@ -547,13 +549,17 @@ class Plugin:
                         merged["cardHeight"] = 440
 
                     if raw_version < SETTINGS_SCHEMA_VERSION:
-                        # One-time v1 -> v2 upgrade: move default over_card users onto the new Docked Bar
-                        if merged.get("cardPosition") == "over_card":
-                            merged["cardPosition"] = "dock_auto"
-                        if raw.get("waitForTrailerReady") is True and "triggerMode" not in raw:
+                        # One-time v1/v2 -> v3 upgrade: default users onto Split-Screen Side Inspector
+                        if merged.get("cardPosition") in ("over_card", "dock_auto"):
+                            merged["cardPosition"] = "split_right"
+                        if raw_version < 2 and raw.get("waitForTrailerReady") is True and "triggerMode" not in raw:
                             merged["waitForTrailerReady"] = False
-                        if merged.get("hoverDelayMs") == 1500 and "triggerMode" not in raw:
+                        if raw_version < 2 and merged.get("hoverDelayMs") == 1500 and "triggerMode" not in raw:
                             merged["hoverDelayMs"] = 1200
+                        if merged.get("cardPosition") == "split_right" and merged.get("triggerMode") == "hybrid":
+                            merged["triggerMode"] = "manual"
+                        if merged.get("descriptionLines") == 3:
+                            merged["descriptionLines"] = 5
                         merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
                         migrated = True
             except Exception as exc:
@@ -577,7 +583,7 @@ class Plugin:
             merged["enabled"] = bool(new_settings["enabled"])
         if "triggerMode" in new_settings:
             tm = str(new_settings["triggerMode"])
-            merged["triggerMode"] = tm if tm in TRIGGER_MODES else "hybrid"
+            merged["triggerMode"] = tm if tm in TRIGGER_MODES else "manual"
         if "toggleShortcut" in new_settings:
             ts = str(new_settings["toggleShortcut"])
             merged["toggleShortcut"] = ts if ts in SHORTCUT_MODES else "r3"
@@ -602,6 +608,8 @@ class Plugin:
             merged["showOnLibrary"] = bool(new_settings["showOnLibrary"])
         if "showOnWishlist" in new_settings:
             merged["showOnWishlist"] = bool(new_settings["showOnWishlist"])
+        if "splitWidth" in new_settings:
+            merged["splitWidth"] = max(340, min(620, int(new_settings["splitWidth"])))
         if "dockWidth" in new_settings:
             merged["dockWidth"] = max(560, min(1160, int(new_settings["dockWidth"])))
         if "cardWidth" in new_settings:
@@ -613,7 +621,7 @@ class Plugin:
             merged["cardHeight"] = max(240, min(720, int(new_settings["cardHeight"])))
         if "cardPosition" in new_settings:
             pos = str(new_settings["cardPosition"])
-            merged["cardPosition"] = pos if pos in CARD_POSITIONS else "dock_auto"
+            merged["cardPosition"] = pos if pos in CARD_POSITIONS else "split_right"
         if "descriptionLines" in new_settings:
             merged["descriptionLines"] = max(0, min(8, int(new_settings["descriptionLines"])))
         if "dimBackground" in new_settings:

@@ -8,6 +8,7 @@ import type {
 
 export interface PositioningOptions {
   cardWidth: number;
+  splitWidth?: number;
   dockWidth?: number;
   cardHeight?: number;
   position?: CardPositionMode;
@@ -24,8 +25,13 @@ const DEFAULT_BOTTOM_SAFE_MARGIN = 48;
 const DEFAULT_HORIZONTAL_MARGIN = 16;
 const BESIDE_CARD_GAP = 14;
 const DOCK_DEFAULT_HEIGHT = 212;
+const SPLIT_DEFAULT_WIDTH = 460;
 const DOCK_FLIP_TOP_RATIO = 0.55;
 const DOCK_FLIP_BOTTOM_RATIO = 0.45;
+
+export function isSplitPosition(position: CardPositionMode | undefined): boolean {
+  return position === "split_right";
+}
 
 export function isDockedPosition(position: CardPositionMode | undefined): boolean {
   return (
@@ -33,6 +39,10 @@ export function isDockedPosition(position: CardPositionMode | undefined): boolea
     position === "dock_bottom" ||
     position === "dock_top"
   );
+}
+
+export function isStickyPanelPosition(position: CardPositionMode | undefined): boolean {
+  return isSplitPosition(position) || isDockedPosition(position);
 }
 
 /**
@@ -81,6 +91,24 @@ export function computePreviewPosition(
   const position = options.position ?? "over_card";
 
   const availableHeight = Math.max(200, viewport.height - topSafe - bottomSafe);
+
+  if (isSplitPosition(position)) {
+    const maxSplitWidth = Math.max(340, Math.round(viewport.width * 0.5));
+    const width = Math.min(
+      Math.max(340, options.splitWidth ?? SPLIT_DEFAULT_WIDTH),
+      maxSplitWidth
+    );
+    return {
+      left: Math.round(viewport.width - width),
+      top: Math.round(topSafe),
+      width: Math.round(width),
+      height: Math.round(availableHeight),
+      maxHeight: Math.round(availableHeight),
+      originX: "right",
+      originY: "center",
+      layoutMode: "split",
+    };
+  }
 
   if (isDockedPosition(position)) {
     const maxDockWidth = Math.max(520, viewport.width - sideMargin * 2);
