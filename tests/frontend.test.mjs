@@ -39,6 +39,12 @@ import {
   clampMediaAspectRatio,
   computeMediaAspectRatio,
 } from "../src/utils/videoFraming.ts";
+import {
+  SPLIT_HOST_ATTR,
+  buildSplitActiveCss,
+  classifySplitHostMode,
+  resolveSplitHostElement,
+} from "../src/utils/splitHostCore.ts";
 
 test("computePreviewPosition centers card within safe Steam Deck viewport", () => {
   const pos = computePreviewPosition(
@@ -610,4 +616,176 @@ test("Library status and generic shortcut helpers format cleanly", () => {
     }),
     "10.5h played"
   );
+});
+
+test("buildSplitActiveCss never shifts relative containers off-screen with right offset", () => {
+  const css = buildSplitActiveCss();
+
+  // Regression guard: setting `right: var(--dlp-split-width)` on a `position: relative`
+  // container pushes Steam's Library off the left edge of the screen, leaving a black viewport.
+  assert.ok(!/right:\s*var\(--dlp-split-width/.test(css));
+
+  // Flow containers must stay left-aligned without standalone left/right offsets
+  const flowBlockMatch = css.match(/\[data-dlp-split-host="flow"\]\s*\{([^}]+)\}/);
+  assert.ok(flowBlockMatch);
+  assert.ok(!/(^|[;\s])right\s*:/.test(flowBlockMatch[1]));
+  assert.ok(!/(^|[;\s])left\s*:/.test(flowBlockMatch[1]));
+  assert.ok(flowBlockMatch[1].includes("margin-left: 0 !important;"));
+  assert.ok(flowBlockMatch[1].includes("margin-right: auto !important;"));
+
+  // Absolute containers pin left: 0 and clear right: auto
+  const absBlockMatch = css.match(/\[data-dlp-split-host="abs"\]\s*\{([^}]+)\}/);
+  assert.ok(absBlockMatch);
+  assert.ok(absBlockMatch[1].includes("left: 0 !important;"));
+  assert.ok(absBlockMatch[1].includes("right: auto !important;"));
+});
+
+test("resolveSplitHostElement targets single safe container and prefers innermost scrollable fallback", () => {
+  const styles = new Map();
+  const makeEl = ({
+    id = "",
+    className = "",
+    rect = { left: 0, top: 48, width: 1280, height: 704 },
+    position = "relative",
+    overflowY = "visible",
+    parentElement = null,
+    children = [],
+    attrs = {},
+  }) => {
+    const el = {
+      id,
+      tagName: "DIV",
+      className,
+      parentElement,
+      getBoundingClientRect: () => rect,
+      getAttribute: (k) => attrs[k] ?? null,
+      contains: (node) => {
+        let cur = node;
+        while (cur) {
+          if (cur === el) return true;
+          cur = cur.parentElement;
+        }
+        return false;
+      },
+      closest: (selector) => {
+        const cls = selector.startsWith(".") ? selector.slice(1) : "";
+        let cur = el;
+        while (cur) {
+          if (
+            cls &&
+            typeof cur.className === "string" &&
+            cur.className.split(/\s+/).includes(cls)
+          ) {
+            return cur;
+          }
+          cur = cur.parentElement;
+        }
+        return null;
+      },
+    };
+    styles.set(el, { position, overflowY });
+    for (const child of children) {
+      child.parentElement = el;
+    }
+    return el;
+  };
+
+  const portalRoot = makeEl({
+    id: "decky-library-preview-root",
+    rect: { left: 0, top: 0, width: 1280, height: 800 },
+    position: "fixed",
+  });
+  const body = makeEl({
+    id: "body",
+    rect: { left: 0, top: 0, width: 1280, height: 800 },
+  });
+  portalRoot.parentElement = body;
+
+  const reactRoot = makeEl({
+    id: "root",
+    className: "BasicUiRoot",
+    rect: { left: 0, top: 0, width: 1280, height: 800 },
+    position: "absolute",
+    parentElement: body,
+  });
+  const outerShell = makeEl({
+    className: "BasicHome",
+    rect: { left: 0, top: 0, width: 1280, height: 800 },
+    position: "relative",
+    overflowY: "auto",
+    parentElement: reactRoot,
+  });
+  const libraryContainer = makeEl({
+    className: "GamepadLibrary_abc",
+    rect: { left: 0, top: 48, width: 1280, height: 704 },
+    position: "relative",
+    parentElement: outerShell,
+  });
+  const innerScroll = makeEl({
+    className: "TabContentsScroll",
+    rect: { left: 0, top: 96, width: 1280, height: 656 },
+    position: "relative",
+    overflowY: "auto",
+    parentElement: libraryContainer,
+  });
+  const card = makeEl({
+    className: "AppCard",
+    rect: { left: 40, top: 120, width: 180, height: 270 },
+    parentElement: innerScroll,
+  });
+
+  const spDoc = {
+    body,
+    documentElement: makeEl({ id: "html" }),
+    getElementById: (id) =>
+      id === "decky-library-preview-root" ? portalRoot : null,
+    querySelector: () => null,
+    defaultView: {
+      getComputedStyle: (el) => styles.get(el) ?? { position: "static", overflowY: "visible" },
+    },
+  };
+
+  // Library route: selects GamepadLibrary (never BasicHome or #root)
+  const libHost = resolveSplitHostElement(
+    card,
+    spDoc,
+    ["GamepadLibrary_abc"],
+    1280,
+    "decky-library-preview-root"
+  );
+  assert.equal(libHost, libraryContainer);
+  assert.equal(classifySplitHostMode(libHost, spDoc), "flow");
+
+  // Non-library route (no preferred class match): picks INNERMOST scrollable container, not outerShell
+  const fallbackHost = resolveSplitHostElement(
+    card,
+    spDoc,
+    ["OtherClass"],
+    1280,
+    "decky-library-preview-root"
+  );
+  assert.equal(fallbackHost, innerScroll);
+
+  // Already-narrowed host remains eligible during active split session (prevents oscillation)
+  const shrunkHost = makeEl({
+    className: "GamepadLibrary_abc",
+    rect: { left: 0, top: 48, width: 820, height: 704 },
+    position: "absolute",
+    parentElement: outerShell,
+    attrs: { [SPLIT_HOST_ATTR]: "abs" },
+  });
+  const cardInShrunk = makeEl({
+    className: "AppCard",
+    rect: { left: 40, top: 120, width: 180, height: 270 },
+    parentElement: shrunkHost,
+  });
+  const stillSelected = resolveSplitHostElement(
+    cardInShrunk,
+    spDoc,
+    ["GamepadLibrary_abc"],
+    1280,
+    "decky-library-preview-root"
+  );
+  assert.equal(stillSelected, shrunkHost);
+  assert.equal(classifySplitHostMode(shrunkHost, spDoc), "abs");
 });

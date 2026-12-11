@@ -31,11 +31,12 @@ import {
 } from "./utils/positioning";
 import {
   buildSplitActiveCss,
-  findSplitFallbackHost,
-  isInsideKnownSplitContainer,
+  classifySplitHostMode,
+  describeSplitHost,
+  resolveSplitHostElement,
   resolveSteamSplitClasses,
   SPLIT_ACTIVE_CLASS,
-  SPLIT_FALLBACK_HOST_ATTR,
+  SPLIT_HOST_ATTR,
   SPLIT_WIDTH_CSS_VAR,
 } from "./utils/splitHost";
 import {
@@ -170,9 +171,8 @@ class PreviewController {
   private fallbackUnmount: (() => void) | null = null;
   private mountFallbackFn: FallbackMountFn | null = null;
   private steamSplitClasses: string[] = [];
-  private splitFallbackHostEl: HTMLElement | null = null;
+  private splitHostEl: HTMLElement | null = null;
   private splitWasActive = false;
-  private lastAppliedSplitWidth = 0;
 
   getState(): PreviewOverlayState {
     return this.state;
@@ -198,14 +198,14 @@ class PreviewController {
     }
   }
 
-  private clearSplitFallbackHost(): void {
-    if (this.splitFallbackHostEl) {
+  private clearSplitHost(): void {
+    if (this.splitHostEl) {
       try {
-        this.splitFallbackHostEl.removeAttribute(SPLIT_FALLBACK_HOST_ATTR);
+        this.splitHostEl.removeAttribute(SPLIT_HOST_ATTR);
       } catch {
         // Ignore detached node
       }
-      this.splitFallbackHostEl = null;
+      this.splitHostEl = null;
     }
   }
 
@@ -214,9 +214,9 @@ class PreviewController {
     const spDoc = spWin?.document;
     const docEl = spDoc?.documentElement;
     if (!spWin || !spDoc || !docEl) {
-      this.clearSplitFallbackHost();
+      this.clearSplitHost();
       this.splitWasActive = false;
-      this.lastAppliedSplitWidth = 0;
+      diagnosticsStore.update({ splitHost: "none" });
       return;
     }
 
@@ -229,21 +229,13 @@ class PreviewController {
     );
 
     if (!shouldBeSplit) {
-      this.clearSplitFallbackHost();
+      this.clearSplitHost();
       if (this.splitWasActive) {
         docEl.classList.remove(SPLIT_ACTIVE_CLASS);
         docEl.style.removeProperty(SPLIT_WIDTH_CSS_VAR);
         this.splitWasActive = false;
-        this.lastAppliedSplitWidth = 0;
-        window.requestAnimationFrame(() => {
-          try {
-            const EvtCtor = (spWin as Window & typeof globalThis).Event ?? Event;
-            spWin.dispatchEvent(new EvtCtor("resize"));
-          } catch {
-            // Ignore resize dispatch errors
-          }
-        });
       }
+      diagnosticsStore.update({ splitHost: "none" });
       return;
     }
 
@@ -254,44 +246,46 @@ class PreviewController {
     );
 
     const targetEl = this.state.activeTarget?.element ?? null;
+    let nextHost: HTMLElement | null = null;
+
+    // Keep the existing host if it is still connected and contains the focused card
     if (
+      this.splitHostEl &&
+      this.splitHostEl.isConnected &&
       targetEl &&
-      !isInsideKnownSplitContainer(targetEl, this.steamSplitClasses)
+      targetEl !== spDoc.body &&
+      this.splitHostEl.contains(targetEl)
     ) {
-      const nextHost = findSplitFallbackHost(
+      nextHost = this.splitHostEl;
+    } else if (targetEl) {
+      nextHost = resolveSplitHostElement(
         targetEl,
         spDoc,
+        this.steamSplitClasses,
         vw,
         PORTAL_ROOT_ID
       );
-      if (nextHost !== this.splitFallbackHostEl) {
-        this.clearSplitFallbackHost();
-        if (nextHost) {
-          nextHost.setAttribute(SPLIT_FALLBACK_HOST_ATTR, "1");
-          this.splitFallbackHostEl = nextHost;
-        }
-      }
-    } else {
-      this.clearSplitFallbackHost();
     }
 
-    const changed =
-      !this.splitWasActive || this.lastAppliedSplitWidth !== clampedWidth;
+    let hostMode: "flow" | "abs" | null = null;
+    if (nextHost !== this.splitHostEl) {
+      this.clearSplitHost();
+      if (nextHost) {
+        hostMode = classifySplitHostMode(nextHost, spDoc);
+        nextHost.setAttribute(SPLIT_HOST_ATTR, hostMode);
+        this.splitHostEl = nextHost;
+      }
+    } else if (this.splitHostEl) {
+      const existingAttr = this.splitHostEl.getAttribute(SPLIT_HOST_ATTR);
+      hostMode = existingAttr === "abs" ? "abs" : "flow";
+    }
+
     docEl.style.setProperty(SPLIT_WIDTH_CSS_VAR, `${clampedWidth}px`);
     docEl.classList.add(SPLIT_ACTIVE_CLASS);
     this.splitWasActive = true;
-    this.lastAppliedSplitWidth = clampedWidth;
-
-    if (changed) {
-      window.requestAnimationFrame(() => {
-        try {
-          const EvtCtor = (spWin as Window & typeof globalThis).Event ?? Event;
-          spWin.dispatchEvent(new EvtCtor("resize"));
-        } catch {
-          // Ignore resize dispatch errors
-        }
-      });
-    }
+    diagnosticsStore.update({
+      splitHost: describeSplitHost(this.splitHostEl, hostMode),
+    });
   }
 
   start(mountFallback?: FallbackMountFn): void {
@@ -770,9 +764,7 @@ class PreviewController {
     });
 
     this.steamSplitClasses = resolveSteamSplitClasses();
-    const compiledStyles = buildPreviewStyles(
-      buildSplitActiveCss(this.steamSplitClasses)
-    );
+    const compiledStyles = buildPreviewStyles(buildSplitActiveCss());
 
     let styleEl = spDoc.getElementById(
       PREVIEW_STYLE_ELEMENT_ID
@@ -1626,11 +1618,11 @@ class PreviewController {
       spWin.removeEventListener("vgp_ondirection", handleUserPointerOrDirection, true);
       spWin.removeEventListener("blur", handleBlurDismiss);
       spWin.removeEventListener("resize", updateViewport);
-      this.clearSplitFallbackHost();
+      this.clearSplitHost();
       spDoc.documentElement?.classList.remove(SPLIT_ACTIVE_CLASS);
       spDoc.documentElement?.style.removeProperty(SPLIT_WIDTH_CSS_VAR);
       this.splitWasActive = false;
-      this.lastAppliedSplitWidth = 0;
+      diagnosticsStore.update({ splitHost: "none" });
       styleEl?.remove();
       rootEl?.remove();
     };

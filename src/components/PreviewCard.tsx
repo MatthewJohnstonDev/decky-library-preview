@@ -364,7 +364,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
 
   return (
     <>
-      {settings.dimBackground && isRevealed && (
+      {settings.dimBackground && !isSplit && isRevealed && (
         <div className="dlp-backdrop" aria-hidden="true" />
       )}
       <div

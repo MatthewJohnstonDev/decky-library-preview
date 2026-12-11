@@ -8,6 +8,7 @@ export interface DiagnosticsSnapshot {
   routeAllowed: boolean;
   sideMenuOpen: boolean;
   focusedSummary: string;
+  splitHost: string;
   lastAppId: number | null;
   lastTitle: string | null;
   lastState: string;
@@ -27,6 +28,7 @@ const INITIAL_SNAPSHOT: DiagnosticsSnapshot = {
   routeAllowed: true,
   sideMenuOpen: false,
   focusedSummary: "none",
+  splitHost: "none",
   lastAppId: null,
   lastTitle: null,
   lastState: "initializing",
@@ -66,6 +68,7 @@ class DiagnosticsStore {
       next.routeAllowed !== this.snapshot.routeAllowed ||
       next.sideMenuOpen !== this.snapshot.sideMenuOpen ||
       next.focusedSummary !== this.snapshot.focusedSummary ||
+      next.splitHost !== this.snapshot.splitHost ||
       next.lastAppId !== this.snapshot.lastAppId ||
       next.lastTitle !== this.snapshot.lastTitle ||
       next.lastState !== this.snapshot.lastState ||

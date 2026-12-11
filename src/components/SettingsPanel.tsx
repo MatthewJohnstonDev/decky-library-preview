@@ -596,6 +596,9 @@ export const SettingsPanel: React.FC = () => {
                 <strong>Focused:</strong> {diagnostics.focusedSummary}
               </div>
               <div>
+                <strong>Split Host:</strong> {diagnostics.splitHost}
+              </div>
+              <div>
                 <strong>State:</strong>{" "}
                 {diagnostics.lastAppId
                   ? `${diagnostics.lastTitle || "App"} #${diagnostics.lastAppId} · `
