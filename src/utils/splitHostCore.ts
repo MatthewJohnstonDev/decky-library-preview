@@ -22,6 +22,7 @@ export interface SteamChromeClasses {
 
 export interface SteamChromeMetrics {
   headerEl: HTMLElement | null;
+  footerEl: HTMLElement | null;
   headerHeight: number;
   footerHeight: number;
   footerHintsSlot: FooterHintsSlot | null;
@@ -534,6 +535,7 @@ export function resolveSteamChromeMetrics(
 
   return {
     headerEl,
+    footerEl,
     headerHeight,
     footerHeight,
     footerHintsSlot,

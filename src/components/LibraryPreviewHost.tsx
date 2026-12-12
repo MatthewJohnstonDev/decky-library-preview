@@ -68,6 +68,7 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
           achievements={state.activeAchievements}
           trailerMutedOverride={state.activeTrailerMuted}
           mediaCycleIndex={state.activeMediaCycleIndex}
+          deferTrailer={state.deferTrailer}
           chromeHeaderHeight={state.chromeHeaderHeight}
           chromeFooterHeight={state.chromeFooterHeight}
           footerHintsSlot={state.footerHintsSlot}

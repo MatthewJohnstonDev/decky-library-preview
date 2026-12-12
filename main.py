@@ -313,6 +313,32 @@ def parse_steam_responses(
             if url:
                 screenshots.append(str(url))
 
+    ratings = parse_store_ratings(app_id, reviews_payload, data.get("recommendations"))
+    trailers = extract_trailers(data.get("movies"), limit=4)
+
+    return {
+        "appId": app_id,
+        "status": "ok",
+        "title": str(data.get("name") or ""),
+        "shortDescription": clean_html_text(data.get("short_description")),
+        "headerImage": data.get("header_image")
+        or f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg",
+        "genres": genres,
+        "releaseYear": extract_release_year(data.get("release_date")),
+        "metacriticScore": metacritic_score,
+        "developers": developers,
+        **ratings,
+        "protondbTier": protondb_tier,
+        "trailer": trailers[0] if trailers else None,
+        "trailers": trailers,
+        "screenshots": screenshots,
+        "cached": False,
+    }
+
+
+def parse_store_ratings(
+    app_id: int, reviews_payload: Optional[Dict[str, Any]], recs: Any = None
+) -> Dict[str, Any]:
     review_score_desc: Optional[str] = None
     review_percent: Optional[int] = None
     total_reviews = 0
@@ -367,32 +393,14 @@ def parse_steam_responses(
                 review_percent = round((pos / total_reviews) * 100)
 
     if total_reviews <= 0:
-        recs = data.get("recommendations")
         if isinstance(recs, dict) and isinstance(recs.get("total"), int):
             total_reviews = max(0, int(recs["total"]))
 
-    trailers = extract_trailers(data.get("movies"), limit=4)
-
     return {
-        "appId": app_id,
-        "status": "ok",
-        "title": str(data.get("name") or ""),
-        "shortDescription": clean_html_text(data.get("short_description")),
-        "headerImage": data.get("header_image")
-        or f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg",
-        "genres": genres,
-        "releaseYear": extract_release_year(data.get("release_date")),
-        "metacriticScore": metacritic_score,
-        "developers": developers,
         "reviewScoreDesc": review_score_desc,
         "reviewPercent": review_percent,
         "totalReviews": total_reviews,
         "deckCategory": deck_category,
-        "protondbTier": protondb_tier,
-        "trailer": trailers[0] if trailers else None,
-        "trailers": trailers,
-        "screenshots": screenshots,
-        "cached": False,
     }
 
 
@@ -419,6 +427,9 @@ class Plugin:
         self._db_lock = threading.Lock()
         self._inflight: Dict[int, asyncio.Task[Dict[str, Any]]] = {}
         self._hltb_inflight: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
+        self._extra_inflight: Dict[Tuple[int, str], asyncio.Task[Dict[str, Any]]] = {}
+        self._hltb_init_lock = threading.Lock()
+        self._hltb_slots = asyncio.Semaphore(2)
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
         self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
         self._rate_limit_until: float = 0.0
@@ -448,15 +459,10 @@ class Plugin:
         decky.logger.info("Library Preview plugin backend initialized.")
 
     async def _unload(self) -> None:
-        for task in list(self._inflight.values()):
-            if not task.done():
+        for pending in (self._inflight, self._extra_inflight, self._hltb_inflight):
+            for task in pending.values():
                 task.cancel()
-        self._inflight.clear()
-
-        for task in list(self._hltb_inflight.values()):
-            if not task.done():
-                task.cancel()
-        self._hltb_inflight.clear()
+            pending.clear()
 
         with self._db_lock:
             if self._db_conn is not None:
@@ -645,6 +651,11 @@ class Plugin:
 
         ttl = ERROR_CACHE_TTL_SECONDS if is_error else VALID_CACHE_TTL_SECONDS
         schema_ok = data.get("schemaVersion") == CACHE_SCHEMA_VERSION
+        # Version 5 previews from before progressive loading already contain
+        # successful lookups. Keep them without refetching or migrating rows.
+        if schema_ok:
+            data.setdefault("reviewsReady", bool(data.get("reviewScoreDesc")))
+            data.setdefault("protondbReady", bool(data.get("protondbTier")))
         is_fresh = schema_ok and (time.time() - float(fetched_at)) < ttl
         data["cached"] = True
         return data, is_fresh
@@ -715,50 +726,78 @@ class Plugin:
     async def _fetch_from_steam(self, app_id: int) -> Dict[str, Any]:
         details_url = f"https://store.steampowered.com/api/appdetails?appids={app_id}&l=english"
 
-        details_task = asyncio.to_thread(self._fetch_json_sync, details_url)
-        reviews_in_cooldown = time.time() < self._reviews_rate_limit_until
-        reviews_task = (
-            None
-            if reviews_in_cooldown
-            else asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
-        )
-        protondb_task = asyncio.to_thread(self._fetch_protondb_sync, app_id)
-
-        if reviews_task is not None:
-            details_res, reviews_res, protondb_res = await asyncio.gather(
-                details_task, reviews_task, protondb_task, return_exceptions=True
-            )
-        else:
-            details_res, protondb_res = await asyncio.gather(
-                details_task, protondb_task, return_exceptions=True
-            )
-            reviews_res = None
-
-        if isinstance(reviews_res, RateLimitError):
-            self._reviews_rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
-            decky.logger.warning(
-                f"IStoreBrowseService reviews rate limited for app {app_id}; continuing without reviews"
-            )
-            reviews_payload = None
-        elif isinstance(reviews_res, Exception):
-            decky.logger.info(f"IStoreBrowseService reviews unavailable for app {app_id}: {reviews_res}")
-            reviews_payload = None
-        else:
-            reviews_payload = reviews_res
-
-        if isinstance(details_res, RateLimitError):
+        try:
+            details = await asyncio.to_thread(self._fetch_json_sync, details_url)
+        except RateLimitError:
             self._rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
-            raise RateLimitError("Rate limited by Steam Store API")
+            raise
+        return parse_steam_responses(app_id, details, None)
 
-        if isinstance(details_res, Exception):
-            raise details_res
+    async def _resolve_extra(self, app_id: int, kind: str, generation: int) -> Dict[str, Any]:
+        try:
+            if kind == "reviews":
+                if time.time() < self._reviews_rate_limit_until:
+                    return {}
+                raw = await asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
+                patch = parse_store_ratings(app_id, raw)
+                if not patch["totalReviews"]:
+                    # Keep the recommendations count from appdetails.
+                    del patch["totalReviews"]
+            else:
+                raw = await asyncio.to_thread(self._fetch_protondb_sync, app_id)
+                patch = {"protondbTier": parse_protondb_tier(raw)}
+        except RateLimitError:
+            if kind == "reviews":
+                self._reviews_rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+            return {}
+        except Exception as exc:
+            decky.logger.info(f"{kind} unavailable for app {app_id}: {exc}")
+            return {}
 
-        protondb_payload = (
-            None if isinstance(protondb_res, Exception) else protondb_res
-        )
-        return parse_steam_responses(
-            app_id, details_res, reviews_payload, protondb_payload
-        )
+        # Re-read after awaiting. Concurrent extras must not overwrite one another
+        # or extend the lifetime of the original Steam details.
+        current, fresh = self._read_cache(app_id)
+        if generation != self._cache_generation or not fresh or not current:
+            return {}
+        patch[kind + "Ready"] = True
+        current.update(patch)
+        current["cached"] = False
+        with self._db_lock:
+            if self._db_conn is not None and generation == self._cache_generation:
+                self._db_conn.execute(
+                    "UPDATE game_previews SET data_json = ? WHERE app_id = ?",
+                    (json.dumps(current), app_id),
+                )
+                self._db_conn.commit()
+        return patch
+
+    async def get_preview_extra(self, app_id: int, kind: str) -> Dict[str, Any]:
+        if not isinstance(app_id, int) or not 0 < app_id < 2147483648:
+            return {}
+        if kind not in ("reviews", "protondb"):
+            return {}
+        if kind == "protondb" and not self.settings["showCompatibilityBadges"]:
+            return {}
+        cached, fresh = self._read_cache(app_id)
+        if not fresh or not cached or cached.get("status") != "ok":
+            return {}
+        if cached.get(kind + "Ready"):
+            keys = (
+                ("reviewScoreDesc", "reviewPercent", "totalReviews", "deckCategory")
+                if kind == "reviews" else ("protondbTier",)
+            )
+            return {kind + "Ready": True, **{k: cached.get(k) for k in keys}}
+
+        key = (app_id, kind)
+        if key in self._extra_inflight:
+            return await self._extra_inflight[key]
+        task = asyncio.create_task(self._resolve_extra(app_id, kind, self._cache_generation))
+        self._extra_inflight[key] = task
+        try:
+            return await task
+        finally:
+            if self._extra_inflight.get(key) is task:
+                del self._extra_inflight[key]
 
     async def _resolve_preview(
         self,
@@ -864,6 +903,21 @@ class Plugin:
             return error_payload
 
     async def get_game_preview(self, app_id: int) -> Dict[str, Any]:
+        """Keep the complete response for existing clients."""
+        generation = self._cache_generation
+        details = await self.get_preview_details(app_id, False)
+        if details.get("status") != "ok" or generation != self._cache_generation:
+            return details
+        result = dict(details)
+        extras = await asyncio.gather(*(
+            self.get_preview_extra(details["appId"], kind)
+            for kind in ("reviews", "protondb") if not details.get(kind + "Ready")
+        ))
+        for extra in extras:
+            result.update(extra)
+        return result
+
+    async def get_preview_details(self, app_id: int, allow_stale: bool = True) -> Dict[str, Any]:
         try:
             numeric_id = int(app_id)
         except (TypeError, ValueError):
@@ -893,8 +947,17 @@ class Plugin:
             }
 
         cached_data, is_fresh = self._read_cache(numeric_id)
-        if cached_data is not None and is_fresh:
-            return cached_data
+        if cached_data is not None:
+            if is_fresh:
+                return cached_data
+            if (cached_data.get("schemaVersion") == CACHE_SCHEMA_VERSION
+                    and cached_data.get("status") == "ok"):
+                cached_data["stale"] = True
+                if allow_stale:
+                    return cached_data
+            else:
+                # An expired error or incompatible schema is not a usable fallback.
+                cached_data = None
 
         existing_task = self._inflight.get(numeric_id)
         if existing_task is not None and not existing_task.done():
@@ -1004,8 +1067,8 @@ class Plugin:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw)
 
-    def _discover_hltb_config_sync(self, force_refresh: bool = False) -> Tuple[str, Optional[str]]:
-        if not force_refresh and self._hltb_config is not None:
+    def _discover_hltb_config_sync(self) -> Tuple[str, Optional[str]]:
+        if self._hltb_config is not None:
             search_url, init_url, fetched_at = self._hltb_config
             if (time.time() - fetched_at) < HLTB_CONFIG_TTL_SECONDS:
                 return search_url, init_url
@@ -1058,9 +1121,9 @@ class Plugin:
         return search_url, init_url
 
     def _get_hltb_auth_sync(
-        self, init_url: str, force_refresh: bool = False
+        self, init_url: str
     ) -> Optional[Tuple[str, Optional[str], Optional[Any]]]:
-        if not force_refresh and self._hltb_token is not None:
+        if self._hltb_token is not None:
             token, hp_key, hp_val, fetched_at = self._hltb_token
             if (time.time() - fetched_at) < HLTB_TOKEN_TTL_SECONDS:
                 return token, hp_key, hp_val
@@ -1091,8 +1154,11 @@ class Plugin:
             return parse_hltb_entry(None)
 
         for attempt in range(2):
-            force = attempt > 0
-            search_url, init_url = self._discover_hltb_config_sync(force_refresh=force)
+            # Only discovery and token acquisition are shared. Game searches run concurrently.
+            with self._hltb_init_lock:
+                search_url, init_url = self._discover_hltb_config_sync()
+                auth = self._get_hltb_auth_sync(init_url) if init_url else None
+                session, token_state = self._hltb_config, self._hltb_token
             extra_headers: Dict[str, str] = {}
             payload: Dict[str, Any] = {
                 "searchType": "games",
@@ -1123,15 +1189,13 @@ class Plugin:
                 "useCache": True,
             }
 
-            if init_url:
-                auth = self._get_hltb_auth_sync(init_url, force_refresh=force)
-                if auth is not None:
-                    token, hp_key, hp_val = auth
-                    extra_headers["x-auth-token"] = token
-                    if hp_key and hp_val is not None:
-                        extra_headers["x-hp-key"] = hp_key
-                        extra_headers["x-hp-val"] = str(hp_val)
-                        payload[hp_key] = hp_val
+            if auth is not None:
+                token, hp_key, hp_val = auth
+                extra_headers["x-auth-token"] = token
+                if hp_key and hp_val is not None:
+                    extra_headers["x-hp-key"] = hp_key
+                    extra_headers["x-hp-val"] = str(hp_val)
+                    payload[hp_key] = hp_val
 
             try:
                 res = self._post_json_sync(search_url, payload, headers=extra_headers)
@@ -1139,8 +1203,10 @@ class Plugin:
                 return parse_hltb_entry(best)
             except urllib.error.HTTPError as exc:
                 if exc.code in (403, 404) and attempt == 0:
-                    self._hltb_config = None
-                    self._hltb_token = None
+                    with self._hltb_init_lock:
+                        if self._hltb_config is session and self._hltb_token is token_state:
+                            self._hltb_config = None
+                            self._hltb_token = None
                     continue
                 raise
 
@@ -1155,7 +1221,11 @@ class Plugin:
         cache_generation: Optional[int] = None,
     ) -> Dict[str, Any]:
         try:
-            parsed = await asyncio.to_thread(self._query_hltb_sync, app_id, game_name)
+            # Leave workers free for Steam while initialising or browsing rapidly.
+            async with self._hltb_slots:
+                if cache_generation is not None and cache_generation != self._cache_generation:
+                    return parse_hltb_entry(None)
+                parsed = await asyncio.to_thread(self._query_hltb_sync, app_id, game_name)
             self._write_hltb_cache(
                 cache_key,
                 parsed,
@@ -1227,6 +1297,7 @@ class Plugin:
             with self._db_lock:
                 self._cache_generation += 1
                 self._inflight.clear()
+                self._extra_inflight.clear()
                 self._hltb_inflight.clear()
                 if self._db_conn is not None:
                     self._db_conn.execute("DELETE FROM game_previews")

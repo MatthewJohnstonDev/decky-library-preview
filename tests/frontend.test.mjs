@@ -34,6 +34,7 @@ import { AsyncLruCache } from "../src/utils/memoryCache.ts";
 import {
   clampMediaAspectRatio,
   computeMediaAspectRatio,
+  trailerLevelCap,
 } from "../src/utils/videoFraming.ts";
 import {
   SPLIT_HEADER_ATTR,
@@ -807,4 +808,14 @@ test("preview opens only on enabled Home and Library browsing routes", () => {
   }
   assert.equal(isPreviewAllowedOnRoute("/library/home", { ...settings, showOnHome: false }), false);
   assert.equal(isPreviewAllowedOnRoute("/library", { ...settings, showOnLibrary: false }), false);
+});
+
+test("adaptive trailer cap respects physical size and resolution limits", () => {
+  const levels = [240, 360, 480, 480, 720, 1080].map(height => ({ height }));
+  assert.equal(trailerLevelCap(levels, 720, 214), 0);
+  assert.equal(trailerLevelCap(levels, 720, 400), 3);
+  assert.equal(trailerLevelCap(levels, 480, 800), 3);
+  assert.equal(trailerLevelCap(levels, 720, 0), 4);
+  assert.equal(trailerLevelCap([{ height: 720 }], 360, 220), 0);
+  assert.equal(trailerLevelCap([{ height: 0 }], 480, 200), 0);
 });

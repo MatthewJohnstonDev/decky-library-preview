@@ -72,7 +72,16 @@ export type PreviewStatus =
   | "error"
   | "invalid_id";
 
+export type PreviewExtraKind = "reviews" | "protondb";
+export type PreviewExtra = Partial<Pick<GamePreviewData,
+  "reviewScoreDesc" | "reviewPercent" | "totalReviews" | "deckCategory" |
+  "protondbTier" | "reviewsReady" | "protondbReady"
+>>;
+
 export interface GamePreviewData {
+  stale?: boolean;
+  reviewsReady?: boolean;
+  protondbReady?: boolean;
   appId: number;
   status: PreviewStatus;
   title: string | null;

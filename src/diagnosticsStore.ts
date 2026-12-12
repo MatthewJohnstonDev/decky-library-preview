@@ -40,6 +40,10 @@ class DiagnosticsStore {
   private snapshot: DiagnosticsSnapshot = { ...INITIAL_SNAPSHOT };
   private listeners: Set<DiagnosticsListener> = new Set();
 
+  get observing(): boolean {
+    return this.listeners.size > 0;
+  }
+
   getSnapshot(): DiagnosticsSnapshot {
     return this.snapshot;
   }
@@ -53,29 +57,9 @@ class DiagnosticsStore {
   }
 
   update(patch: Partial<DiagnosticsSnapshot>): void {
-    const next: DiagnosticsSnapshot = {
-      ...this.snapshot,
-      ...patch,
-      updatedAt: Date.now(),
-    };
-    const changed =
-      next.hostMounted !== this.snapshot.hostMounted ||
-      next.renderMode !== this.snapshot.renderMode ||
-      next.backendStatus !== this.snapshot.backendStatus ||
-      next.spConnected !== this.snapshot.spConnected ||
-      next.windowTitle !== this.snapshot.windowTitle ||
-      next.route !== this.snapshot.route ||
-      next.routeAllowed !== this.snapshot.routeAllowed ||
-      next.sideMenuOpen !== this.snapshot.sideMenuOpen ||
-      next.focusedSummary !== this.snapshot.focusedSummary ||
-      next.splitHost !== this.snapshot.splitHost ||
-      next.lastAppId !== this.snapshot.lastAppId ||
-      next.lastTitle !== this.snapshot.lastTitle ||
-      next.lastState !== this.snapshot.lastState ||
-      next.lastError !== this.snapshot.lastError;
-
-    if (!changed) return;
-    this.snapshot = next;
+    const keys = Object.keys(patch) as (keyof DiagnosticsSnapshot)[];
+    if (!keys.some((key) => patch[key] !== this.snapshot[key])) return;
+    this.snapshot = { ...this.snapshot, ...patch, updatedAt: Date.now() };
     for (const listener of this.listeners) {
       listener(this.snapshot);
     }

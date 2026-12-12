@@ -32,6 +32,7 @@ interface PreviewCardProps {
   achievements?: AchievementProgress | null;
   trailerMutedOverride?: boolean | null;
   mediaCycleIndex?: number;
+  deferTrailer?: boolean;
   chromeHeaderHeight?: number;
   chromeFooterHeight?: number;
   footerHintsSlot?: FooterHintsSlot | null;
@@ -47,6 +48,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   achievements,
   trailerMutedOverride,
   mediaCycleIndex = 0,
+  deferTrailer = false,
   chromeHeaderHeight,
   chromeFooterHeight,
   footerHintsSlot,
@@ -183,7 +185,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
         )}
       </span>
     );
-  } else if (!isLoading) {
+  } else if (preview?.reviewsReady) {
     statItems.push(
       <span key="noreviews" className="dlp-review-text dlp-review-neutral">
         No Steam Reviews
@@ -300,7 +302,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           screenshotSlideshow={settings.screenshotSlideshow && !isNonSteam}
           mediaCycleIndex={mediaCycleIndex}
           fallbackTitle={title}
-          autoPlay={settings.autoPlayTrailer && !isNonSteam}
+          autoPlay={settings.autoPlayTrailer && !isNonSteam && !deferTrailer}
           muted={effectiveMuted}
           muteShortcutLabel={muteShortcutLabel}
           deckBadge={deckBadge}

@@ -157,27 +157,27 @@ export function getFocusedGamepadElement(): Element | null {
   }
 }
 
-/**
- * Safely read local metadata from Steam's internal `appStore`.
- */
+function lookupApp(appId: number) {
+  const store = (globalThis as unknown as { appStore?: any }).appStore;
+  const overview = store?.GetAppOverviewByAppID?.(appId) ??
+    store?.GetAppOverviewByGameID?.(String(appId));
+  const displayName = String(overview?.display_name || overview?.strDisplayName || "").trim();
+  return { store, overview, displayName };
+}
+
+// Footer prompts only need the name. Artwork and client data wait for activation.
+export function getLocalAppTitle(appId: number): string | null {
+  try {
+    return lookupApp(appId).displayName || null;
+  } catch {
+    return null;
+  }
+}
+
 export function getLocalAppOverview(appId: number): LocalAppOverview | null {
   try {
-    const g = globalThis as unknown as {
-      appStore?: {
-        GetAppOverviewByAppID?: (id: number) => any;
-        GetAppOverviewByGameID?: (id: string) => any;
-      };
-    };
-    const store = g.appStore;
-    if (!store) return null;
-
-    const overview =
-      store.GetAppOverviewByAppID?.(appId) ??
-      store.GetAppOverviewByGameID?.(String(appId));
-
+    const { store, overview, displayName } = lookupApp(appId);
     if (!overview) return null;
-
-    const displayName = String(overview.display_name || overview.strDisplayName || "").trim();
     const isNonSteam =
       Boolean(overview.BIsShortcut?.() || overview.BIsModOrShortcut?.()) ||
       isNonSteamAppId(appId);
@@ -207,10 +207,9 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
       }
     };
 
-    const anyStore = store as any;
-    addArt(anyStore.GetCustomHeroImageURLs?.(overview));
-    addArt(anyStore.GetCustomImageURLs?.(overview, "hero"));
-    addArt(anyStore.GetCustomLandcapeImageURLs?.(overview));
+    addArt(store.GetCustomHeroImageURLs?.(overview));
+    addArt(store.GetCustomImageURLs?.(overview, "hero"));
+    addArt(store.GetCustomLandcapeImageURLs?.(overview));
 
     if (isNonSteam) {
       addArt(`https://steamloopback.host/customimages/${appId}_hero.png`);
@@ -222,9 +221,9 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
       addArt(`https://steamloopback.host/customimages/${appId}p.jpg`);
     }
 
-    addArt(anyStore.GetCustomVerticalCapsuleURLs?.(overview));
-    addArt(anyStore.GetVerticalCapsuleURLForApp?.(overview));
-    addArt(anyStore.GetCachedVerticalCapsuleURL?.(overview));
+    addArt(store.GetCustomVerticalCapsuleURLs?.(overview));
+    addArt(store.GetVerticalCapsuleURLForApp?.(overview));
+    addArt(store.GetCachedVerticalCapsuleURL?.(overview));
 
     const deckCatRaw = Number(
       overview.steam_deck_compat_category || overview.steam_os_compat_category || 0

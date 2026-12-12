@@ -4,6 +4,8 @@ import type {
   GamePreviewData,
   HltbData,
   PluginSettings,
+  PreviewExtra,
+  PreviewExtraKind,
 } from "./types";
 
 export async function fetchSettings(): Promise<PluginSettings> {
@@ -19,8 +21,12 @@ export async function updateSettings(
   );
 }
 
-export async function fetchGamePreview(appId: number): Promise<GamePreviewData> {
-  return call<[app_id: number], GamePreviewData>("get_game_preview", appId);
+export function fetchGamePreview(appId: number, allowStale = true): Promise<GamePreviewData> {
+  return call<[number, boolean], GamePreviewData>("get_preview_details", appId, allowStale);
+}
+
+export function fetchPreviewExtra(appId: number, kind: PreviewExtraKind): Promise<PreviewExtra> {
+  return call<[number, PreviewExtraKind], PreviewExtra>("get_preview_extra", appId, kind);
 }
 
 export async function fetchHltbTime(

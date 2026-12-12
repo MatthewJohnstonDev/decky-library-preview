@@ -358,6 +358,106 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         stats_after = await self.plugin.get_cache_stats()
         self.assertEqual(stats_after["entries"], 0)
 
+    async def test_progressive_preview_and_independent_extras(self) -> None:
+        details = {"10": {"success": True, "data": {
+            "name": "Game", "movies": [{"hls_h264": "sample.m3u8"}],
+            "recommendations": {"total": 123},
+        }}}
+        with patch.object(self.plugin, "_fetch_json_sync", return_value=details) as fetch:
+            preview = await self.plugin.get_preview_details(10)
+            self.assertEqual(preview["trailer"]["hlsUrl"], "sample.m3u8")
+            fetch.assert_called_once()
+        stamp = self.plugin._db_conn.execute("SELECT fetched_at FROM game_previews").fetchone()
+
+        started, release = threading.Event(), threading.Event()
+
+        def slow_proton(_):
+            started.set()
+            release.wait(5)
+            return {"tier": "gold"}
+
+        with (
+            patch.object(self.plugin, "_fetch_protondb_sync", side_effect=slow_proton) as proton,
+            patch.object(self.plugin, "_fetch_store_browse_reviews_sync", return_value={
+                "response": {"store_items": [{"appid": 10, "platforms": {"steam_deck_compat_category": 3}}]}
+            }) as reviews,
+        ):
+            self.plugin.settings["showCompatibilityBadges"] = False
+            self.assertEqual(await self.plugin.get_preview_extra(10, "protondb"), {})
+            proton.assert_not_called()
+            self.plugin.settings["showCompatibilityBadges"] = True
+            tasks = [asyncio.create_task(self.plugin.get_preview_extra(10, "protondb")) for _ in range(2)]
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                patch_data = await self.plugin.get_preview_extra(10, "reviews")
+                self.assertEqual(patch_data["deckCategory"], 3)
+                self.assertFalse(tasks[0].done())
+                self.assertEqual((await self.plugin.get_preview_details(10))["totalReviews"], 123)
+            finally:
+                release.set()
+                await asyncio.gather(*tasks)
+            cached = await self.plugin.get_game_preview(10)
+            self.assertEqual(cached["protondbTier"], "gold")
+            self.assertEqual(cached["deckCategory"], 3)
+            self.assertEqual(cached["totalReviews"], 123)
+            self.assertTrue(cached["cached"])
+            proton.assert_called_once()
+            reviews.assert_called_once()
+            self.assertEqual(stamp, self.plugin._db_conn.execute("SELECT fetched_at FROM game_previews").fetchone())
+
+    async def test_stale_preview_is_immediate_and_refresh_is_shared(self) -> None:
+        self.plugin._write_cache(42, {"status": "ok", "appId": 42, "title": "Old"}, False)
+        self.plugin._db_conn.execute("UPDATE game_previews SET fetched_at = 0")
+        self.plugin._db_conn.commit()
+        with patch.object(self.plugin, "_fetch_json_sync", return_value={
+            "42": {"success": True, "data": {"name": "New"}}
+        }) as fetch:
+            stale = await self.plugin.get_preview_details(42)
+            self.assertEqual(stale["title"], "Old")
+            self.assertTrue(stale["stale"])
+            fetch.assert_not_called()
+            refreshed = await asyncio.gather(*(self.plugin.get_preview_details(42, False) for _ in range(3)))
+            self.assertTrue(all(item["title"] == "New" for item in refreshed))
+            fetch.assert_called_once()
+            self.assertNotIn("stale", await self.plugin.get_preview_details(42))
+
+    async def test_extra_cannot_overwrite_new_cache_after_clear(self) -> None:
+        self.plugin._write_cache(10, {"status": "ok", "appId": 10}, False)
+        started, release = threading.Event(), threading.Event()
+
+        def slow_fetch(_):
+            started.set()
+            release.wait(5)
+            return {"tier": "silver"}
+
+        with patch.object(self.plugin, "_fetch_protondb_sync", side_effect=slow_fetch):
+            task = asyncio.create_task(self.plugin.get_preview_extra(10, "protondb"))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                await self.plugin.clear_cache()
+                self.plugin._write_cache(10, {"status": "ok", "appId": 10}, False)
+            finally:
+                release.set()
+            self.assertEqual(await task, {})
+            self.assertNotIn("protondbTier", await self.plugin.get_preview_details(10))
+
+    async def test_old_complete_previews_avoid_duplicate_requests_and_survive_offline(self) -> None:
+        self.plugin._write_cache(10, {
+            "status": "ok", "appId": 10, "title": "Cached",
+            "reviewScoreDesc": "Positive", "protondbTier": "gold",
+        }, False)
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=OSError("offline")) as fetch:
+            cached = await self.plugin.get_game_preview(10)
+            self.assertTrue(cached["reviewsReady"])
+            self.assertTrue(cached["protondbReady"])
+            fetch.assert_not_called()
+            self.plugin._db_conn.execute("UPDATE game_previews SET fetched_at = 0")
+            self.plugin._db_conn.commit()
+            fallback = await self.plugin.get_preview_details(10, False)
+            self.assertTrue(fallback["stale"])
+            self.assertEqual(fallback["title"], "Cached")
+            fetch.assert_called_once()
+
     async def test_rate_limit_429_triggers_cooldown(self) -> None:
         def raise_429(_url: str):
             raise main.RateLimitError("HTTP 429")
@@ -550,6 +650,22 @@ class TestHltbSupport(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(parsed["mainHours"], 60.0)
         self.assertEqual(parsed["mainExtraHours"], 100.0)
         self.assertEqual(parsed["completionistHours"], 135.0)
+
+    async def test_cold_hltb_lookups_share_setup(self) -> None:
+        def fake_text(url, headers=None):
+            if url.endswith(".js"):
+                return '"/api/search/site/init"'
+            if "/init?" in url:
+                return '{"token":"sample"}'
+            return '<script src="/_next/static/chunks/layout.js">'
+
+        with (
+            patch.object(self.plugin, "_fetch_text_sync", side_effect=fake_text) as get,
+            patch.object(self.plugin, "_post_json_sync", return_value={"data": []}) as post,
+        ):
+            await asyncio.gather(*(self.plugin.get_hltb_time(n, f"Game {n}") for n in range(1, 7)))
+            self.assertEqual(get.call_count, 3)
+            self.assertEqual(post.call_count, 6)
 
     async def test_hltb_cache_and_settings_validation(self) -> None:
         saved = await self.plugin.save_settings({"hltbDisplay": "completionist"})

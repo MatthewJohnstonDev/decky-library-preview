@@ -65,21 +65,24 @@ export const SettingsPanel: React.FC = () => {
     try {
       const stats = await fetchCacheStats();
       setCacheStats(stats);
-    } catch {
-      // Ignore stats error when backend is restarting
+      diagnosticsStore.update({ backendStatus: `ok (${stats.entries} cached)` });
+    } catch (err) {
+      diagnosticsStore.update({ backendStatus: `err: ${String(err)}` });
     }
   };
 
   useEffect(() => {
     const unsub = settingsStore.subscribe(setSettings);
-    const unsubDiag = diagnosticsStore.subscribe(setDiagnostics);
     void settingsStore.init();
     void refreshStats();
     return () => {
       unsub();
-      unsubDiag();
     };
   }, []);
+
+  useEffect(() => {
+    if (showDiagnostics) return diagnosticsStore.subscribe(setDiagnostics);
+  }, [showDiagnostics]);
 
   const update = (patch: Partial<PluginSettings>) => {
     void settingsStore.setPatch(patch);

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import Hls from "hls.js";
 import { FaImages, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TrailerInfo, TrailerResolution } from "../types";
-import { computeMediaAspectRatio } from "../utils/videoFraming";
+import { computeMediaAspectRatio, trailerLevelCap } from "../utils/videoFraming";
 
 interface TrailerPlayerProps {
   trailer: TrailerInfo | null;
@@ -143,6 +143,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
     onReadyStateChange?.("loading");
     let cancelled = false;
+    let playerResize: ResizeObserver | undefined;
     let canPlayFallbackTimer: number | null = null;
     let notifiedReady = false;
 
@@ -171,6 +172,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     };
 
     const cleanupPlayer = () => {
+      playerResize?.disconnect();
       if (canPlayFallbackTimer !== null) {
         window.clearTimeout(canPlayFallbackTimer);
         canPlayFallbackTimer = null;
@@ -193,14 +195,13 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     };
 
     const startDirectFallback = (url: string) => {
+      playerResize?.disconnect();
       if (cancelled) return;
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
       }
       video.src = url;
-      video.muted = muted;
-      video.volume = Math.max(0, Math.min(1, volume));
       video.play().catch(() => {
         // Autoplay may be blocked if unmuted before user interaction
       });
@@ -239,29 +240,33 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
     if (activeTrailer.hlsUrl && Hls.isSupported()) {
       const hls = new Hls({
-        enableWorker: false,
-        capLevelToPlayerSize: true,
+        enableWorker: typeof Worker !== "undefined",
+        autoStartLoad: false,
         startLevel: 0,
-        maxBufferLength: 10,
-        maxMaxBufferLength: 20,
+        maxBufferLength: 6,
+        maxMaxBufferLength: 10,
+        maxBufferSize: 3 * 1024 * 1024,
       });
       hlsRef.current = hls;
 
-      hls.on(Hls.Events.MANIFEST_PARSED, (_evt, data) => {
+      // Steam renders the video in another window. Use its own resize observer
+      // and combine the size and user caps without forcing manual playback.
+      const playerWindow = video.ownerDocument.defaultView;
+      const applyCap = () => {
+        if (cancelled || hlsRef.current !== hls || !hls.levels.length) return;
+        const height = video.clientHeight * (playerWindow?.devicePixelRatio || 1);
+        hls.autoLevelCapping = trailerLevelCap(hls.levels, maxResolution, height);
+      };
+      hls.on(Hls.Events.LEVELS_UPDATED, applyCap);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (cancelled) return;
-        if (data.levels && data.levels.length > 0) {
-          let bestIndex = 0;
-          let bestHeight = 0;
-          for (let i = 0; i < data.levels.length; i += 1) {
-            const h = data.levels[i].height || 0;
-            if (h > 0 && h <= maxResolution && h >= bestHeight) {
-              bestHeight = h;
-              bestIndex = i;
-            }
-          }
-          hls.autoLevelCapping = bestIndex;
-          hls.currentLevel = bestIndex;
+        applyCap();
+        const Resize = playerWindow?.ResizeObserver;
+        if (Resize && hls.levels.length > 1 && !playerResize) {
+          playerResize = new Resize(applyCap);
+          playerResize.observe(video);
         }
+        hls.startLoad();
         video.play().catch(() => {
           // Ignore autoplay promise rejections
         });
@@ -269,6 +274,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
       hls.on(Hls.Events.ERROR, (_evt, data) => {
         if (cancelled || !data.fatal) return;
+        playerResize?.disconnect();
         if (fallbackDirectUrl) {
           startDirectFallback(fallbackDirectUrl);
         } else {

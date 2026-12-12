@@ -34,3 +34,21 @@ export function computeMediaAspectRatio(
   }
   return clampMediaAspectRatio(videoWidth / videoHeight);
 }
+
+/** HLS levels are ordered by resolution. Keep the smallest rendition that
+ * fills the physical player, bounded by the configured height. */
+export function trailerLevelCap(
+  levels: readonly { height: number }[],
+  maxResolution: number,
+  playerHeight: number
+): number {
+  let cap = 0;
+  let sufficientHeight = Infinity;
+  for (let i = 0; i < levels.length; i++) {
+    const height = levels[i].height;
+    if (!height || height > maxResolution || height > sufficientHeight) continue;
+    cap = i;
+    if (playerHeight > 0 && height >= playerHeight) sufficientHeight = height;
+  }
+  return cap;
+}

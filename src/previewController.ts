@@ -1,4 +1,4 @@
-import { fetchCacheStats, fetchGamePreview, fetchHltbTime } from "./api";
+import { fetchGamePreview, fetchHltbTime, fetchPreviewExtra } from "./api";
 import { diagnosticsStore } from "./diagnosticsStore";
 import { settingsStore } from "./settingsStore";
 import {
@@ -14,6 +14,8 @@ import {
   type HltbData,
   type LocalAppOverview,
   type PluginSettings,
+  type PreviewExtra,
+  type PreviewExtraKind,
   type RectBox,
   type ViewportSize,
 } from "./types";
@@ -39,6 +41,7 @@ import {
   SPLIT_WIDTH_CSS_VAR,
   type FooterHintsSlot,
   type SteamChromeClasses,
+  type SteamChromeMetrics,
 } from "./utils/splitHost";
 import {
   closeSideMenusSafe,
@@ -46,6 +49,7 @@ import {
   getCurrentPathname,
   getFocusedGamepadElement,
   getLocalAppOverview,
+  getLocalAppTitle,
   hasBlockingModalOrMenu,
   isSideMenuOpen,
   resolveSPWindow,
@@ -59,6 +63,9 @@ const MAX_MEMORY_CACHE = 80;
 const ACHIEVEMENT_CACHE_TTL_MS = 2 * 60 * 1000;
 const ACHIEVEMENT_NULL_RETRY_TTL_MS = 15 * 1000;
 const STICKY_SWITCH_DEBOUNCE_MS = 180;
+const TRAILER_SETTLE_MS = 220;
+const MEMORY_TTL_MS = 30 * 60 * 1000;
+const RETRY_MS = 2 * 60 * 1000;
 const PORTAL_ROOT_ID = "decky-library-preview-root";
 
 export interface PreviewOverlayState {
@@ -72,6 +79,7 @@ export interface PreviewOverlayState {
   activeAchievements: AchievementProgress | null;
   activeTrailerMuted: boolean | null;
   activeMediaCycleIndex: number;
+  deferTrailer: boolean;
   chromeHeaderHeight: number;
   chromeFooterHeight: number;
   footerHintsSlot: FooterHintsSlot | null;
@@ -123,6 +131,7 @@ class PreviewController {
     activeAchievements: null,
     activeTrailerMuted: null,
     activeMediaCycleIndex: 0,
+    deferTrailer: false,
     chromeHeaderHeight: 48,
     chromeFooterHeight: 48,
     footerHintsSlot: null,
@@ -131,10 +140,16 @@ class PreviewController {
   };
 
   private listeners: Set<OverlayListener> = new Set();
+  private cacheGeneration = 0;
   private memoryCache = new AsyncLruCache<number, GamePreviewData>({
     maxEntries: MAX_MEMORY_CACHE,
     shouldCache: (result) =>
       result.status === "ok" || result.status === "not_found",
+    getTtlMs: (result) => result.stale ? RETRY_MS : MEMORY_TTL_MS,
+  });
+  private extraCache = new AsyncLruCache<string, PreviewExtra>({
+    maxEntries: MAX_MEMORY_CACHE * 2,
+    getTtlMs: (patch) => patch.reviewsReady || patch.protondbReady ? MEMORY_TTL_MS : RETRY_MS,
   });
   private hltbCache = new AsyncLruCache<string, HltbData>({
     maxEntries: MAX_MEMORY_CACHE,
@@ -147,6 +162,7 @@ class PreviewController {
       result === null ? ACHIEVEMENT_NULL_RETRY_TTL_MS : ACHIEVEMENT_CACHE_TTL_MS,
   });
 
+  private trailerTimerId: number | null = null;
   private stickySwitchTimerId: number | null = null;
   private testTimerId: number | null = null;
   private spPollTimerId: number | null = null;
@@ -170,6 +186,9 @@ class PreviewController {
   private splitHostEl: HTMLElement | null = null;
   private splitHeaderEl: HTMLElement | null = null;
   private splitWasActive = false;
+  private chromeMetrics: SteamChromeMetrics | null = null;
+  private chromeResize: ResizeObserver | null = null;
+  private requestFocusSync: (() => void) | null = null;
 
   getState(): PreviewOverlayState {
     return this.state;
@@ -183,10 +202,14 @@ class PreviewController {
     };
   }
 
-  private setState(patch: Partial<PreviewOverlayState>): void {
-    if (patch.sessionOpen === false) this.sessionPath = "";
+  private setState(patch: Partial<PreviewOverlayState>, layoutChanged = false): void {
+    if (patch.sessionOpen === false) {
+      this.sessionPath = "";
+      this.clearTrailerTimer();
+      patch.deferTrailer = false;
+    }
     this.state = { ...this.state, ...patch };
-    if ("activeTarget" in patch || "focusedPrompt" in patch ||
+    if (layoutChanged || "activeTarget" in patch || "focusedPrompt" in patch ||
         "viewport" in patch || "settings" in patch || "portalContainer" in patch) {
       this.syncSplitLayout();
     }
@@ -254,15 +277,23 @@ class PreviewController {
         (shouldBeSplit || this.state.focusedPrompt !== null)
     );
 
-    const chromeMetrics = needsChromeMetrics
-      ? resolveSteamChromeMetrics(
-          spDoc,
-          this.steamChromeClasses,
-          vw,
-          vh,
-          PORTAL_ROOT_ID
-        )
-      : null;
+    if (!needsChromeMetrics) {
+      this.chromeResize?.disconnect();
+      this.chromeMetrics = null;
+    } else if (!this.chromeMetrics || this.chromeMetrics.headerEl?.isConnected === false ||
+               this.chromeMetrics.footerEl?.isConnected === false) {
+      this.chromeMetrics = resolveSteamChromeMetrics(
+        spDoc, this.steamChromeClasses, vw, vh, PORTAL_ROOT_ID
+      );
+      const { headerEl, footerEl } = this.chromeMetrics;
+      this.chromeResize?.disconnect();
+      if (headerEl) this.chromeResize?.observe(headerEl);
+      if (footerEl && this.chromeResize) {
+        this.chromeResize.observe(footerEl);
+        for (const child of Array.from(footerEl.children)) this.chromeResize.observe(child);
+      }
+    }
+    const chromeMetrics = this.chromeMetrics;
 
     if (chromeMetrics) {
       this.state = {
@@ -336,12 +367,14 @@ class PreviewController {
       }
     }
 
-    docEl.style.setProperty(SPLIT_WIDTH_CSS_VAR, `${clampedWidth}px`);
-    docEl.classList.add(SPLIT_ACTIVE_CLASS);
+    if (docEl.style.getPropertyValue(SPLIT_WIDTH_CSS_VAR) !== `${clampedWidth}px`) {
+      docEl.style.setProperty(SPLIT_WIDTH_CSS_VAR, `${clampedWidth}px`);
+    }
+    if (!this.splitWasActive) docEl.classList.add(SPLIT_ACTIVE_CLASS);
     this.splitWasActive = true;
-    diagnosticsStore.update({
-      splitHost: describeSplitHost(this.splitHostEl, hostMode),
-    });
+    if (diagnosticsStore.observing) {
+      diagnosticsStore.update({ splitHost: describeSplitHost(this.splitHostEl, hostMode) });
+    }
   }
 
   start(mountFallback?: FallbackMountFn): void {
@@ -356,13 +389,23 @@ class PreviewController {
 
     void settingsStore.init();
     this.settingsUnsub = settingsStore.subscribe((next) => {
+      const previous = this.state.settings;
       this.setState({ settings: next });
+      this.requestFocusSync?.();
+      const appId = this.state.activeTarget?.appId;
+      if (next.enabled && appId && this.state.activePreview?.status === "ok") {
+        if (!previous.showCompatibilityBadges && next.showCompatibilityBadges) {
+          void this.loadExtra(appId, "protondb");
+        }
+        if (!previous.showAchievements && next.showAchievements && this.state.activeLocalOverview) {
+          void this.loadAchievementsForApp(appId);
+        }
+      }
       if (!next.enabled) {
         this.dismissPreview("disabled");
       }
     });
 
-    void this.checkBackend();
     this.beginSPAttachLoop();
   }
 
@@ -427,22 +470,11 @@ class PreviewController {
 
   cycleActiveMedia(): void {
     if (!this.state.activeTarget) return;
+    this.clearTrailerTimer();
     this.setState({
+      deferTrailer: false,
       activeMediaCycleIndex: this.state.activeMediaCycleIndex + 1,
     });
-  }
-
-  private async checkBackend(): Promise<void> {
-    try {
-      const stats = await fetchCacheStats();
-      diagnosticsStore.update({
-        backendStatus: `ok (${stats.entries} cached)`,
-      });
-    } catch (err) {
-      diagnosticsStore.update({
-        backendStatus: `err: ${err instanceof Error ? err.message : String(err)}`,
-      });
-    }
   }
 
   private beginSPAttachLoop(): void {
@@ -471,6 +503,19 @@ class PreviewController {
     }, 500);
   }
 
+  private clearTrailerTimer(): void {
+    if (this.trailerTimerId !== null) window.clearTimeout(this.trailerTimerId);
+    this.trailerTimerId = null;
+  }
+
+  private scheduleTrailer(): void {
+    if (!this.state.deferTrailer || this.trailerTimerId !== null) return;
+    this.trailerTimerId = window.setTimeout(() => {
+      this.trailerTimerId = null;
+      this.setState({ deferTrailer: false });
+    }, TRAILER_SETTLE_MS);
+  }
+
   private clearStickyTimers(): void {
     if (this.stickySwitchTimerId !== null) {
       window.clearTimeout(this.stickySwitchTimerId);
@@ -496,9 +541,7 @@ class PreviewController {
       this.currentFocusedMatch
         ? {
             appId: this.currentFocusedMatch.appId,
-            title:
-              getLocalAppOverview(this.currentFocusedMatch.appId)?.displayName ||
-              null,
+            title: getLocalAppTitle(this.currentFocusedMatch.appId),
           }
         : null;
 
@@ -517,13 +560,45 @@ class PreviewController {
   }
 
   clearMemoryCache(): void {
+    this.cacheGeneration++;
     this.memoryCache.clear();
+    this.extraCache.clear();
     this.hltbCache.clear();
     this.achievementCache.clear();
   }
 
   private fetchPreviewCached(appId: number): Promise<GamePreviewData> {
-    return this.memoryCache.getOrFetch(appId, () => fetchGamePreview(appId));
+    const generation = this.cacheGeneration;
+    return this.memoryCache.getOrFetch(appId, async () => {
+      const initial = await fetchGamePreview(appId);
+      if (!initial.stale || generation !== this.cacheGeneration) return initial;
+      if (this.state.activeTarget?.appId === appId) {
+        this.setState({ activePreview: initial });
+      }
+      // Coalesce revalidation with the original request, including rapid A-B-A navigation.
+      try {
+        const refreshed = await fetchGamePreview(appId, false);
+        return refreshed.status === "ok" || refreshed.status === "not_found" ? refreshed : initial;
+      } catch {
+        return initial;
+      }
+    });
+  }
+
+  private async loadExtra(appId: number, kind: PreviewExtraKind): Promise<void> {
+    const generation = this.cacheGeneration;
+    try {
+      const patch = await this.extraCache.getOrFetch(
+        `${appId}:${kind}`, () => fetchPreviewExtra(appId, kind)
+      );
+      const current = this.state.activePreview;
+      if (generation === this.cacheGeneration && current?.appId === appId &&
+          this.state.activeTarget?.appId === appId && Object.keys(patch).length) {
+        this.setState({ activePreview: { ...current, ...patch } });
+      }
+    } catch {
+      // Optional services must not interrupt playback.
+    }
   }
 
   private fetchHltbCached(appId: number, gameName: string): Promise<HltbData> {
@@ -542,9 +617,11 @@ class PreviewController {
   }
 
   private async loadAchievementsForApp(appId: number): Promise<void> {
+    const generation = this.cacheGeneration;
     try {
       const result = await this.fetchAchievementsCached(appId);
-      if (this.state.activeTarget?.appId === appId) {
+      if (generation === this.cacheGeneration && this.state.settings.showAchievements &&
+          this.state.activeTarget?.appId === appId) {
         this.setState({ activeAchievements: result });
       }
     } catch {
@@ -556,9 +633,10 @@ class PreviewController {
     if (this.state.settings.hltbDisplay === "off" || !gameName) {
       return;
     }
+    const generation = this.cacheGeneration;
     try {
       const result = await this.fetchHltbCached(appId, gameName);
-      if (this.state.activeTarget?.appId === appId) {
+      if (generation === this.cacheGeneration && this.state.activeTarget?.appId === appId) {
         this.setState({ activeHltb: result });
       }
     } catch {
@@ -566,128 +644,83 @@ class PreviewController {
     }
   }
 
-  private async loadPreviewForApp(appId: number): Promise<void> {
+  private async loadPreviewForApp(target: CardTarget, preserveMute: boolean): Promise<void> {
+    const { appId } = target;
+    const generation = this.cacheGeneration;
     const overview = getLocalAppOverview(appId);
+    const isNonSteam = isNonSteamAppId(appId) || overview?.isNonSteam;
+    const placeholder: GamePreviewData = {
+      appId,
+      status: isNonSteam ? "non_steam" : "loading",
+      title: overview?.displayName || null,
+      shortDescription: "",
+      headerImage: null,
+      genres: [],
+      releaseYear: null,
+      metacriticScore: null,
+      developers: [],
+      reviewScoreDesc: null,
+      reviewPercent: null,
+      totalReviews: 0,
+      deckCategory: overview?.deckCategory ?? 0,
+      protondbTier: null,
+      trailer: null,
+      trailers: [],
+      screenshots: [],
+      cached: false,
+    };
+    const cached = isNonSteam ? undefined : this.memoryCache.get(appId);
+    const withExtras = (preview: GamePreviewData) => ({
+      ...preview,
+      ...(!preview.reviewsReady && this.extraCache.get(`${appId}:reviews`)),
+      ...(!preview.protondbReady && this.extraCache.get(`${appId}:protondb`)),
+    });
+
+    const initial = cached ? withExtras(cached) : placeholder;
+    this.clearTrailerTimer();
     this.setState({
+      activeTarget: target,
+      focusedPrompt: null,
+      sessionOpen: true,
+      activePreview: initial,
       activeLocalOverview: overview,
       activeHltb: null,
       activeAchievements: null,
+      activeTrailerMuted: preserveMute ? this.state.activeTrailerMuted : null,
+      activeMediaCycleIndex: 0,
+      deferTrailer: preserveMute && this.state.settings.autoPlayTrailer && !isNonSteam,
     });
+    this.scheduleTrailer();
     diagnosticsStore.update({
       lastAppId: appId,
       lastTitle: overview?.displayName || null,
       lastState: "showing",
     });
 
-    if (overview?.displayName) {
-      void this.loadHltbForApp(appId, overview.displayName);
-    }
-
-    const isNonSteam = isNonSteamAppId(appId) || overview?.isNonSteam;
-    if (!isNonSteam && overview !== null) {
+    if (overview?.displayName) void this.loadHltbForApp(appId, overview.displayName);
+    if (isNonSteam) return;
+    if (this.state.settings.showAchievements && overview) {
       void this.loadAchievementsForApp(appId);
     }
 
-    if (isNonSteam) {
-      this.setState({
-        activePreview: {
-          appId,
-          status: "non_steam",
-          title: overview?.displayName || null,
-          shortDescription: "",
-          headerImage: null,
-          genres: [],
-          releaseYear: null,
-          metacriticScore: null,
-          developers: [],
-          reviewScoreDesc: null,
-          reviewPercent: null,
-          totalReviews: 0,
-          deckCategory: overview?.deckCategory ?? 0,
-          protondbTier: null,
-          trailer: null,
-          trailers: [],
-          screenshots: [],
-          cached: false,
-        },
-      });
-      return;
-    }
-
-    const cached = this.memoryCache.get(appId);
-    if (cached) {
-      this.setState({ activePreview: cached });
-      if (cached.title) {
-        diagnosticsStore.update({ lastTitle: cached.title });
-        if (!overview?.displayName) {
-          void this.loadHltbForApp(appId, cached.title);
-        }
-      }
-      return;
-    }
-
-    this.setState({
-      activePreview: {
-        appId,
-        status: "loading",
-        title: overview?.displayName || null,
-        shortDescription: "",
-        headerImage: null,
-        genres: [],
-        releaseYear: null,
-        metacriticScore: null,
-        developers: [],
-        reviewScoreDesc: null,
-        reviewPercent: null,
-        totalReviews: 0,
-        deckCategory: overview?.deckCategory ?? 0,
-        protondbTier: null,
-        trailer: null,
-        trailers: [],
-        screenshots: [],
-        cached: false,
-      },
-    });
-
     try {
-      const result = await this.fetchPreviewCached(appId);
-      if (this.state.activeTarget?.appId === appId) {
-        this.setState({ activePreview: result });
-        if (result.title) {
-          diagnosticsStore.update({ lastTitle: result.title });
-          if (!overview?.displayName) {
-            void this.loadHltbForApp(appId, result.title);
-          }
-        }
+      const result = cached ?? await this.fetchPreviewCached(appId);
+      if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
+      const preview = cached ? initial : withExtras(result);
+      if (!cached) this.setState({ activePreview: preview });
+      if (preview.title) {
+        diagnosticsStore.update({ lastTitle: preview.title });
+        if (!overview?.displayName) void this.loadHltbForApp(appId, preview.title);
+      }
+      if (preview.status !== "ok" || preview.stale) return;
+      if (!preview.reviewsReady) void this.loadExtra(appId, "reviews");
+      if (this.state.settings.showCompatibilityBadges && !preview.protondbReady) {
+        void this.loadExtra(appId, "protondb");
       }
     } catch (err) {
-      diagnosticsStore.update({
-        lastError: `fetchGamePreview(${appId}): ${err instanceof Error ? err.message : String(err)}`,
-      });
-      if (this.state.activeTarget?.appId === appId) {
-        this.setState({
-          activePreview: {
-            appId,
-            status: "error",
-            title: overview?.displayName || null,
-            shortDescription: "",
-            headerImage: null,
-            genres: [],
-            releaseYear: null,
-            metacriticScore: null,
-            developers: [],
-            reviewScoreDesc: null,
-            reviewPercent: null,
-            totalReviews: 0,
-            deckCategory: overview?.deckCategory ?? 0,
-            protondbTier: null,
-            trailer: null,
-            trailers: [],
-            screenshots: [],
-            cached: false,
-          },
-        });
-      }
+      if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
+      diagnosticsStore.update({ lastError: `fetchGamePreview(${appId}): ${String(err)}` });
+      this.setState({ activePreview: { ...placeholder, status: "error" } });
     }
   }
 
@@ -726,12 +759,11 @@ class PreviewController {
     }
 
     const updateViewport = () => {
-      this.setState({
-        viewport: {
-          width: spWin.innerWidth || 1280,
-          height: spWin.innerHeight || 800,
-        },
-      });
+      const width = spWin.innerWidth || 1280;
+      const height = spWin.innerHeight || 800;
+      if (width === this.state.viewport.width && height === this.state.viewport.height) return;
+      this.chromeMetrics = null;
+      this.setState({ viewport: { width, height } });
     };
     updateViewport();
     this.setState({ portalContainer: rootEl });
@@ -767,7 +799,7 @@ class PreviewController {
             appId: this.state.activeTarget.appId,
           };
         }
-        diagnosticsStore.update({ focusedSummary: summarizeElement(activeEl) });
+        if (diagnosticsStore.observing) diagnosticsStore.update({ focusedSummary: summarizeElement(activeEl) });
         if (activeEl.closest('[role="tab"], [role="tablist"]')) return null;
         const fromActive = findCardElementFromNode(activeEl);
         if (fromActive) return fromActive;
@@ -776,7 +808,7 @@ class PreviewController {
       const navEl = getFocusedGamepadElement();
       if (navEl) {
         if (!activeEl || activeEl === spDoc.body) {
-          diagnosticsStore.update({ focusedSummary: summarizeElement(navEl) });
+          if (diagnosticsStore.observing) diagnosticsStore.update({ focusedSummary: summarizeElement(navEl) });
         }
         if (navEl.closest('[role="tab"], [role="tablist"]')) return null;
         const fromNav = findCardElementFromNode(navEl);
@@ -787,7 +819,7 @@ class PreviewController {
       if (focusedNodes.length > 0) {
         const lastFocused = focusedNodes[focusedNodes.length - 1];
         if (!navEl && (!activeEl || activeEl === spDoc.body)) {
-          diagnosticsStore.update({ focusedSummary: summarizeElement(lastFocused) });
+          if (diagnosticsStore.observing) diagnosticsStore.update({ focusedSummary: summarizeElement(lastFocused) });
         }
         for (let i = focusedNodes.length - 1; i >= 0; i -= 1) {
           const fromClass = findCardElementFromNode(focusedNodes[i]);
@@ -855,10 +887,6 @@ class PreviewController {
       if (!this.state.sessionOpen) this.sessionPath = latestRoute;
       if (this.state.activeTarget?.element === el && this.state.activeTarget.appId === appId) {
         updateViewport();
-        this.setState({
-          activeTarget: { ...this.state.activeTarget, rect },
-          sessionOpen: true,
-        });
         return;
       }
 
@@ -870,14 +898,9 @@ class PreviewController {
       const target: CardTarget = { appId, element: el, rect, cardImageUrl };
       updateViewport();
       this.candidateEl = el;
-      this.setState({
-        activeTarget: target,
-        focusedPrompt: null,
-        sessionOpen: true,
-        activeTrailerMuted: opts.preserveMute ? this.state.activeTrailerMuted : null,
-        activeMediaCycleIndex: 0,
-      });
-      void this.loadPreviewForApp(appId);
+      this.currentFocusedMatch = { element: el, appId };
+      observeChanges(true);
+      void this.loadPreviewForApp(target, opts.preserveMute);
     };
 
     this.openFocusedTestCard = () => {
@@ -888,147 +911,125 @@ class PreviewController {
       return this.state.activeTarget?.element === match.element;
     };
 
-    const scheduleMatch = (match: FoundCardMatch | null) => {
-
-      const currentSettings = this.state.settings;
+    const scheduleMatch = (settled?: FoundCardMatch) => {
+      const { settings, sessionOpen, activeTarget, focusedPrompt } = this.state;
+      if (!settings.enabled) {
+        observeChanges(false);
+        return;
+      }
       const pathname = getCurrentPathname(spWin);
-      if (dismissOnPageChange(pathname)) return;
-      const routeAllowed = isPreviewAllowedOnRoute(pathname, currentSettings);
+      const routeAllowed = isPreviewAllowedOnRoute(pathname, settings);
+      if (dismissOnPageChange(pathname)) {
+        observeChanges(routeAllowed && settings.showTriggerPrompt);
+        return;
+      }
       const sideMenu = isSideMenuOpen();
-      const modalBlocking = hasBlockingModalOrMenu(spDoc);
-
-      diagnosticsStore.update({
-        route: pathname || "(root)",
-        routeAllowed,
-        sideMenuOpen: sideMenu,
-      });
-
-      if (sideMenu) {
-        if (
-          this.candidateEl !== null ||
-          this.state.activeTarget !== null ||
-          this.state.focusedPrompt !== null
-        ) {
-          this.clearStickyTimers();
-          this.candidateEl = null;
-          this.currentFocusedMatch = null;
-          this.setState({
-            activeTarget: null,
-            focusedPrompt: null,
-            sessionOpen: false,
-            activePreview: null,
-            activeLocalOverview: null,
-            activeHltb: null,
-            activeAchievements: null,
-            activeTrailerMuted: null,
-            activeMediaCycleIndex: 0,
-          });
-        }
-        return;
+      if (diagnosticsStore.observing) {
+        diagnosticsStore.update({ route: pathname || "(root)", routeAllowed, sideMenuOpen: sideMenu });
       }
 
-      if (!currentSettings.enabled || !routeAllowed || modalBlocking) {
-        const blockReason = !currentSettings.enabled
-          ? "disabled"
-          : !routeAllowed
-          ? `blocked-route:${pathname}`
-          : "blocked-modal";
+      // The shortcut resolves its own target, so hidden prompts require no polling.
+      const track = sessionOpen || settings.showTriggerPrompt || diagnosticsStore.observing;
+      observeChanges(routeAllowed && track);
+      if (!routeAllowed || sideMenu || !track || hasBlockingModalOrMenu(spDoc)) {
         this.currentFocusedMatch = null;
-        if (
-          this.candidateEl !== null ||
-          this.state.activeTarget !== null ||
-          this.state.focusedPrompt !== null
-        ) {
-          this.dismissPreview(blockReason);
-        } else {
-          diagnosticsStore.update({ lastState: blockReason });
+        if (this.candidateEl || activeTarget || focusedPrompt) {
+          this.dismissPreview(!routeAllowed ? "blocked-route" : sideMenu ? "side-menu" : "idle");
         }
         return;
       }
 
-      if (!match) {
-        this.currentFocusedMatch = null;
-        if (this.state.sessionOpen) {
-          this.clearStickyTimers();
-          this.candidateEl = null;
-          return;
-        }
-        if (
-          this.candidateEl !== null ||
-          this.state.activeTarget !== null ||
-          this.state.focusedPrompt !== null
-        ) {
-          this.dismissPreview("idle");
-        }
-        return;
-      }
-
+      const match = resolveFocusedMatch();
+      const previous = this.currentFocusedMatch;
       this.currentFocusedMatch = match;
-      const { element: el, appId } = match;
-      const overview = getLocalAppOverview(appId);
-
-      // Keep footer shortcut prompt synced when inspector is closed
-      if (!this.state.sessionOpen) {
-        const nextPrompt = currentSettings.showTriggerPrompt
-          ? { appId, title: overview?.displayName || null }
-          : null;
-        if (
-          this.state.focusedPrompt?.appId !== nextPrompt?.appId ||
-          this.state.focusedPrompt?.title !== nextPrompt?.title
-        ) {
-          this.setState({ focusedPrompt: nextPrompt });
-        }
-        if (this.candidateEl !== el) {
-          this.candidateEl = el;
-          diagnosticsStore.update({
-            lastAppId: appId,
-            lastTitle: overview?.displayName || null,
-            lastState: "ready-for-shortcut",
-          });
+      if (!match) {
+        this.clearStickyTimers();
+        if (sessionOpen) this.scheduleTrailer();
+        this.candidateEl = null;
+        if (!sessionOpen && focusedPrompt) this.dismissPreview("idle");
+        if (diagnosticsStore.observing) {
+          const el = spDoc.activeElement !== spDoc.body ? spDoc.activeElement : getFocusedGamepadElement();
+          if (el && isLikelyLibraryCardElement(el) && !extractAppIdFromCard(el)) {
+            diagnosticsStore.update({ lastState: "card-found-no-appid" });
+          }
         }
         return;
       }
 
-      // Inspector is open: update in-place smoothly as focus moves across game cards
-      if (this.state.activeTarget?.element === el && this.state.activeTarget.appId === appId) {
+      const { element: el, appId } = match;
+      // Virtualised grids can reuse one DOM node for several different games.
+      const unchanged = previous?.element === el && previous.appId === appId;
+      if (!sessionOpen) {
+        if (unchanged && this.candidateEl === el &&
+            Boolean(focusedPrompt) === settings.showTriggerPrompt) return;
+        this.candidateEl = el;
+        const title = getLocalAppTitle(appId);
+        if (settings.showTriggerPrompt || focusedPrompt) {
+          this.setState({ focusedPrompt: settings.showTriggerPrompt ? { appId, title } : null });
+        }
+        diagnosticsStore.update({ lastAppId: appId, lastTitle: title, lastState: "ready-for-shortcut" });
+        return;
+      }
+
+      if (activeTarget?.element === el && activeTarget.appId === appId) {
         this.clearStickyTimers();
         this.candidateEl = el;
+        this.scheduleTrailer();
         return;
       }
-      if (this.candidateEl === el && this.stickySwitchTimerId !== null) {
+      if (settled?.element === el && settled.appId === appId) {
+        activateCardTarget(el, appId, { preserveMute: true });
         return;
       }
-
-      if (this.stickySwitchTimerId !== null) {
-        window.clearTimeout(this.stickySwitchTimerId);
-        this.stickySwitchTimerId = null;
-      }
+      if (unchanged && this.stickySwitchTimerId !== null) return;
+      this.clearStickyTimers();
+      this.clearTrailerTimer();
       this.candidateEl = el;
-      diagnosticsStore.update({
-        lastAppId: appId,
-        lastTitle: overview?.displayName || null,
-        lastState: "sticky-switching",
-      });
-
+      if (diagnosticsStore.observing) {
+        diagnosticsStore.update({ lastAppId: appId, lastTitle: getLocalAppTitle(appId), lastState: "sticky-switching" });
+      }
       this.stickySwitchTimerId = window.setTimeout(() => {
         this.stickySwitchTimerId = null;
-        const focused = resolveFocusedMatch();
-        if (focused?.element === el && focused.appId === appId) {
-          activateCardTarget(el, appId, { preserveMute: true });
-        } else {
-          scheduleMatch(focused);
-        }
+        scheduleMatch(match);
       }, STICKY_SWITCH_DEBOUNCE_MS);
     };
 
     let rafId: number | null = null;
+    let layoutDirty = false;
     const syncFocusWithRaf = () => {
-      if (rafId !== null) return;
+      if (!this.state.settings.enabled || rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        scheduleMatch(resolveFocusedMatch());
+        if (layoutDirty) {
+          layoutDirty = false;
+          this.chromeMetrics = null;
+        }
+        scheduleMatch();
+        if (!this.chromeMetrics && (this.state.activeTarget || this.state.focusedPrompt)) {
+          this.setState({}, true);
+        }
       });
     };
+    this.requestFocusSync = () => {
+      if (!this.state.settings.enabled) observeChanges(false);
+      else syncFocusWithRaf();
+    };
+
+    // Ignore the initial resize notification after observing an element.
+    const Resize = spDoc.defaultView?.ResizeObserver;
+    if (Resize) {
+      const sizes = new WeakMap<Element, DOMRectReadOnly>();
+      this.chromeResize = new Resize((entries) => {
+        for (const { target, contentRect } of entries) {
+          const old = sizes.get(target);
+          sizes.set(target, contentRect);
+          if (old && (old.width !== contentRect.width || old.height !== contentRect.height)) {
+            layoutDirty = true;
+            syncFocusWithRaf();
+          }
+        }
+      });
+    }
 
     const navSubscriptions: Array<{ Unregister: () => void }> = [];
     try {
@@ -1053,40 +1054,48 @@ class PreviewController {
       // Fallback to DOM observers
     }
 
+    let observing = false;
     const observer = new MutationObserver((mutations) => {
+      if (!this.state.settings.enabled) return;
+      const chrome = this.chromeMetrics;
+      const card = this.currentFocusedMatch?.element;
       let focusChanged = false;
-      for (let i = 0; i < mutations.length; i += 1) {
-        const m = mutations[i];
-        const target = m.target as Node;
-        if (rootEl && (target === rootEl || rootEl.contains(target))) {
-          continue;
+      for (const m of mutations) {
+        const el = m.target as Element;
+        if (rootEl?.contains(el)) continue;
+        if (chrome && (chrome.footerEl?.contains(el) || chrome.headerEl === el ||
+            chrome.footerEl?.isConnected === false || chrome.headerEl?.isConnected === false)) {
+          layoutDirty = true;
         }
-        if (m.type === "attributes") {
-          const el = target as Element;
-          if (
-            el.classList?.contains("gpfocus") ||
-            el === this.candidateEl ||
-            el === this.currentFocusedMatch?.element
-          ) {
-            focusChanged = true;
-            break;
-          }
-        } else if (m.type === "childList") {
+        // Ignore unrelated list activity. A focused card can be recycled in place.
+        const addedOverlay = m.type === "childList" && this.state.sessionOpen &&
+          Array.from(m.addedNodes).some((node) => (node as Element).matches?.(
+            '.gpfocus, [role="dialog"], .ModalOverlayContent, .FullModalOverlay'
+          ));
+        if (el === card || card?.contains(el) || card?.isConnected === false ||
+            el.classList?.contains("gpfocus") || (el !== spDoc.body && el === spDoc.activeElement) ||
+            (m.type === "childList" && !card) || addedOverlay) {
           focusChanged = true;
-          break;
         }
+        if (focusChanged && (layoutDirty || !chrome)) break;
       }
-      if (focusChanged) {
-        syncFocusWithRaf();
-      }
+      if (focusChanged || layoutDirty) syncFocusWithRaf();
     });
 
-    observer.observe(spDoc.body, {
-      subtree: true,
-      childList: true,
-      attributes: true,
-      attributeFilter: ["class"],
-    });
+    const observeChanges = (enabled: boolean) => {
+      if (observing === enabled) return;
+      observing = enabled;
+      if (!enabled) {
+        observer.disconnect();
+        return;
+      }
+      observer.observe(spDoc.body, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ["class", "data-appid", "data-app-id", "src"],
+      });
+    };
 
     const handleFocusIn = (evt: Event) => {
       const target = evt.target as Node | null;
@@ -1188,23 +1197,8 @@ class PreviewController {
     };
 
     const handleBlur = () => {
-      if (isSideMenuOpen()) {
-        this.clearStickyTimers();
-        this.candidateEl = null;
-        this.setState({
-          activeTarget: null,
-          focusedPrompt: null,
-          sessionOpen: false,
-          activePreview: null,
-          activeLocalOverview: null,
-          activeHltb: null,
-          activeAchievements: null,
-          activeTrailerMuted: null,
-          activeMediaCycleIndex: 0,
-        });
-        return;
-      }
-      this.dismissPreview("window-blur");
+      this.currentFocusedMatch = null;
+      if (this.state.sessionOpen || this.state.focusedPrompt) this.dismissPreview("window-blur");
     };
 
     spDoc.addEventListener("focusin", handleFocusIn, true);
@@ -1215,79 +1209,26 @@ class PreviewController {
     spWin.addEventListener("vgp_ondirection", syncFocusWithRaf, true);
     spWin.addEventListener("blur", handleBlur);
     spWin.addEventListener("resize", updateViewport);
+    spWin.addEventListener("hashchange", syncFocusWithRaf);
+    spWin.addEventListener("popstate", syncFocusWithRaf);
 
+    // Recover missed Steam focus events. A delayed header/footer mount can
+    // happen on startup, so retry missing measurements at most once per idle check.
+    let lastIdleCheck = 0;
     const watchdogId = window.setInterval(() => {
       if (!this.state.settings.enabled) return;
-
-      const sideMenu = isSideMenuOpen();
-      const pathname = getCurrentPathname(spWin);
-      if (dismissOnPageChange(pathname)) return;
-      const routeAllowed = isPreviewAllowedOnRoute(pathname, this.state.settings);
-      diagnosticsStore.update({
-        route: pathname || "(root)",
-        routeAllowed,
-        sideMenuOpen: sideMenu,
-      });
-
-      if (sideMenu) {
-        if (this.state.activeTarget || this.state.focusedPrompt) {
-          this.clearStickyTimers();
-          this.candidateEl = null;
-          this.setState({
-            activeTarget: null,
-            focusedPrompt: null,
-            sessionOpen: false,
-            activePreview: null,
-            activeLocalOverview: null,
-            activeHltb: null,
-            activeAchievements: null,
-            activeTrailerMuted: null,
-            activeMediaCycleIndex: 0,
-          });
+      if (!this.state.sessionOpen && !this.state.settings.showTriggerPrompt &&
+          !diagnosticsStore.observing && !observing) return;
+      const now = Date.now();
+      if (now - lastIdleCheck >= 1500) {
+        lastIdleCheck = now;
+        if (this.chromeMetrics && (!this.chromeMetrics.headerEl || !this.chromeMetrics.footerEl)) {
+          layoutDirty = true;
         }
+      } else if (!this.state.sessionOpen) {
         return;
       }
-
-      if (!routeAllowed) {
-        if (this.state.activeTarget || this.state.focusedPrompt) {
-          this.dismissPreview(`blocked-route:${pathname}`);
-        }
-        return;
-      }
-
-      const current = this.state.activeTarget;
-      if (current) {
-        if (hasBlockingModalOrMenu(spDoc)) {
-          this.dismissPreview("blocked-modal");
-          return;
-        }
-        const focusedMatch = resolveFocusedMatch();
-        if (focusedMatch
-          ? focusedMatch.element !== current.element || focusedMatch.appId !== current.appId
-          : this.currentFocusedMatch !== null) {
-          scheduleMatch(focusedMatch);
-        }
-      } else {
-        const focusedMatch = resolveFocusedMatch();
-        if (focusedMatch && focusedMatch.element !== this.candidateEl) {
-          scheduleMatch(focusedMatch);
-        } else if (!focusedMatch) {
-          if (this.state.focusedPrompt !== null) {
-            this.setState({ focusedPrompt: null });
-          }
-          const targetEl =
-            (spDoc.activeElement && spDoc.activeElement !== spDoc.body
-              ? spDoc.activeElement
-              : null) || getFocusedGamepadElement();
-          if (
-            targetEl &&
-            isLikelyLibraryCardElement(targetEl) &&
-            !extractAppIdFromCard(targetEl)
-          ) {
-            diagnosticsStore.update({ lastState: "card-found-no-appid" });
-          }
-        }
-      }
+      syncFocusWithRaf();
     }, 450);
 
     syncFocusWithRaf();
@@ -1306,6 +1247,10 @@ class PreviewController {
         }
       }
       observer.disconnect();
+      this.chromeResize?.disconnect();
+      this.chromeResize = null;
+      this.chromeMetrics = null;
+      this.requestFocusSync = null;
       spDoc.removeEventListener("focusin", handleFocusIn, true);
       spDoc.removeEventListener("scroll", handleScroll, true);
       spDoc.removeEventListener("wheel", handleScroll, true);
@@ -1314,6 +1259,8 @@ class PreviewController {
       spWin.removeEventListener("vgp_ondirection", syncFocusWithRaf, true);
       spWin.removeEventListener("blur", handleBlur);
       spWin.removeEventListener("resize", updateViewport);
+      spWin.removeEventListener("hashchange", syncFocusWithRaf);
+      spWin.removeEventListener("popstate", syncFocusWithRaf);
       this.clearSplitHost();
       this.clearSplitHeader();
       spDoc.documentElement?.classList.remove(SPLIT_ACTIVE_CLASS);

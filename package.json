@@ -1,6 +1,6 @@
 {
   "name": "decky-library-preview",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Decky Loader plugin that toggles a Split-Screen Side Inspector with store trailers, auto-scrolling descriptions, reviews, compatibility badges, and HLTB times beside your Steam Library.",
   "type": "module",
   "main": "dist/index.js",
@@ -8,7 +8,7 @@
     "build": "rollup -c",
     "watch": "rollup -c -w",
     "typecheck": "tsc --noEmit",
-    "test:frontend": "node --test tests/frontend.test.mjs",
+    "test:frontend": "node --test tests/frontend.test.mjs tests/controller.test.mjs",
     "package": "node scripts/package.mjs"
   },
   "dependencies": {
