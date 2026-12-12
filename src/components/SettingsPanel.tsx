@@ -7,7 +7,9 @@ import {
   SliderField,
   ToggleField,
 } from "@decky/ui";
-import { clearPreviewCache, fetchCacheStats } from "../api";
+import { installedGameIds } from "../utils/steamClient";
+import { mediaShortcut } from "../utils/media";
+import { clearPreviewCache, fetchCacheStats, startPreload, stopPreload } from "../api";
 import { diagnosticsStore } from "../diagnosticsStore";
 import { previewController } from "../previewController";
 import { settingsStore } from "../settingsStore";
@@ -15,6 +17,7 @@ import type {
   CacheStats,
   HltbDisplayMode,
   MuteShortcutMode,
+  PlaybackMode,
   PluginSettings,
   ShortcutMode,
   ToggleShortcutMode,
@@ -55,6 +58,8 @@ export const SettingsPanel: React.FC = () => {
     settingsStore.getSnapshot()
   );
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [showDiagnostics, setShowDiagnostics] = useState(false);
   const [diagnostics, setDiagnostics] = useState(() =>
@@ -84,17 +89,48 @@ export const SettingsPanel: React.FC = () => {
     if (showDiagnostics) return diagnosticsStore.subscribe(setDiagnostics);
   }, [showDiagnostics]);
 
+  const progress = cacheStats?.preload;
+  const running = progress?.state === "running";
+  useEffect(() => {
+    if (!running) return;
+    const id = window.setInterval(() => void refreshStats(), 1500);
+    return () => window.clearInterval(id);
+  }, [running]);
+
+  const handlePreload = async () => {
+    setBusy(true);
+    setNotice("");
+    try {
+      if (running) {
+        await stopPreload();
+      } else {
+        const ids = installedGameIds();
+        if (!ids.length) setNotice("No installed Steam games found.");
+        else if (window.navigator.onLine === false) setNotice("Connect to the internet to preload games.");
+        else if (!await startPreload(ids)) setNotice("Couldn’t start the preload.");
+      }
+      await refreshStats();
+    } catch {
+      setNotice("Couldn’t update the preload. Check your connection and try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const update = (patch: Partial<PluginSettings>) => {
     void settingsStore.setPatch(patch);
   };
 
   const handleClearCache = async () => {
+    setNotice("");
     setClearing(true);
     try {
       previewController.clearMemoryCache();
-      await clearPreviewCache();
+      if (!await clearPreviewCache()) throw new Error("Clear failed");
       previewController.clearMemoryCache();
       await refreshStats();
+    } catch {
+      setNotice("Couldn’t clear the offline cache.");
     } finally {
       setClearing(false);
     }
@@ -183,9 +219,34 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Show Description"
-            description="Fills remaining inspector height and slowly auto-scrolls long descriptions."
+            description="Use the space below the game details for its store summary."
             checked={settings.showDescription}
             onChange={(showDescription) => update({ showDescription })}
+          />
+        </PanelSectionRow>
+
+        {settings.showDescription && !settings.reduceMotion && (
+          <PanelSectionRow>
+            <DropdownItem
+              label="Description Auto-Scroll"
+              description="Long summaries pause for four seconds before scrolling."
+              layout="below"
+              childrenContainerWidth="max"
+              rgOptions={[
+                { data: 0, label: "Off" }, { data: 10, label: "Slow" },
+                { data: 18, label: "Normal" }, { data: 26, label: "Fast" },
+              ]}
+              selectedOption={settings.descriptionSpeed}
+              onChange={opt => update({ descriptionSpeed: opt.data })}
+            />
+          </PanelSectionRow>
+        )}
+        <PanelSectionRow>
+          <ToggleField
+            label="Reduce Motion"
+            description="Keep text and screenshots still and start trailers only on request."
+            checked={settings.reduceMotion}
+            onChange={reduceMotion => update({ reduceMotion })}
           />
         </PanelSectionRow>
 
@@ -244,15 +305,39 @@ export const SettingsPanel: React.FC = () => {
 
       <PanelSection title="Trailers & Media">
         <PanelSectionRow>
-          <ToggleField
-            label="Auto-Play Trailer"
-            description="Stream the game's Steam trailer inside the inspector."
-            checked={settings.autoPlayTrailer}
-            onChange={(autoPlayTrailer) => update({ autoPlayTrailer })}
+          <DropdownItem
+            label="Playback Mode"
+            description={settings.reduceMotion
+              ? "Reduce Motion pauses automatic playback."
+              : "On demand shows artwork until you press the media button."}
+            layout="below"
+            childrenContainerWidth="max"
+            rgOptions={[
+              { data: "automatic", label: "Automatic" },
+              { data: "on_demand", label: "On demand" },
+              { data: "screenshots", label: "Screenshots only" },
+            ]}
+            selectedOption={settings.playbackMode}
+            onChange={opt => update({ playbackMode: opt.data as PlaybackMode })}
           />
         </PanelSectionRow>
 
-        {settings.autoPlayTrailer && (
+        <PanelSectionRow>
+          <DropdownItem
+            label="Media Button"
+            description="Play a trailer on demand or advance to the next trailer or screenshot."
+            layout="below"
+            childrenContainerWidth="max"
+            rgOptions={OPTIONAL_SHORTCUT_OPTIONS.filter(opt =>
+              opt.data !== settings.toggleShortcut &&
+              (opt.data !== "none" || (settings.playbackMode !== "on_demand" && !settings.reduceMotion))
+            )}
+            selectedOption={mediaShortcut(settings)}
+            onChange={opt => update({ mediaCycleShortcut: opt.data as ShortcutMode })}
+          />
+        </PanelSectionRow>
+
+        {settings.playbackMode !== "screenshots" && (
           <>
             <PanelSectionRow>
               <ToggleField
@@ -269,8 +354,10 @@ export const SettingsPanel: React.FC = () => {
                 description="Press while the inspector is open to mute or unmute audio."
                 layout="below"
                 childrenContainerWidth="max"
-                rgOptions={OPTIONAL_SHORTCUT_OPTIONS}
-                selectedOption={settings.muteShortcut}
+                rgOptions={OPTIONAL_SHORTCUT_OPTIONS.filter(opt => opt.data === "none" ||
+                  (opt.data !== settings.toggleShortcut && opt.data !== mediaShortcut(settings)))}
+                selectedOption={settings.muteShortcut === settings.toggleShortcut ||
+                  settings.muteShortcut === mediaShortcut(settings) ? "none" : settings.muteShortcut}
                 onChange={(opt) =>
                   update({ muteShortcut: opt.data as MuteShortcutMode })
                 }
@@ -289,20 +376,6 @@ export const SettingsPanel: React.FC = () => {
                 showValue
                 valueSuffix="%"
                 onChange={(pct) => update({ trailerVolume: pct / 100 })}
-              />
-            </PanelSectionRow>
-
-            <PanelSectionRow>
-              <DropdownItem
-                label="Next Media Button"
-                description="Cycle to the next Steam trailer or screenshots while open."
-                layout="below"
-                childrenContainerWidth="max"
-                rgOptions={OPTIONAL_SHORTCUT_OPTIONS}
-                selectedOption={settings.mediaCycleShortcut}
-                onChange={(opt) =>
-                  update({ mediaCycleShortcut: opt.data as ShortcutMode })
-                }
               />
             </PanelSectionRow>
 
@@ -330,14 +403,14 @@ export const SettingsPanel: React.FC = () => {
           </>
         )}
 
-        <PanelSectionRow>
+        {settings.playbackMode !== "screenshots" && <PanelSectionRow>
           <ToggleField
-            label="Cycle Screenshots When No Trailer"
-            description="Smoothly crossfade Store screenshots for games without trailers."
+            label="Show Screenshots When No Trailer"
+            description="Use screenshots in place of missing trailers."
             checked={settings.screenshotSlideshow}
             onChange={(screenshotSlideshow) => update({ screenshotSlideshow })}
           />
-        </PanelSectionRow>
+        </PanelSectionRow>}
       </PanelSection>
 
       <PanelSection title="Pages">
@@ -359,11 +432,43 @@ export const SettingsPanel: React.FC = () => {
 
       </PanelSection>
 
-      <PanelSection title="Cache & Diagnostics">
+      <PanelSection title="Offline Library">
+        <PanelSectionRow>
+          <DropdownItem
+            label="Cache Limit"
+            description="Older artwork is removed first when space runs out."
+            layout="below"
+            childrenContainerWidth="max"
+            rgOptions={[32, 64, 128, 256, 512].map(data => ({ data, label: `${data} MB` }))}
+            selectedOption={settings.cacheLimitMB}
+            onChange={opt => void settingsStore.setPatch({ cacheLimitMB: opt.data }).then(refreshStats)}
+          />
+        </PanelSectionRow>
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            description="Save details and header artwork for installed Steam games. Videos and screenshots stay online."
+            disabled={busy || clearing}
+            onClick={() => void handlePreload()}
+          >
+            {running ? "Stop Preloading" : "Preload Installed Games"}
+          </ButtonItem>
+        </PanelSectionRow>
+        {progress && progress.state !== "idle" && (
+          <PanelSectionRow>
+            <div style={{ fontSize: "12px" }}>
+              {({ running: "Preloading", stopped: "Stopped", finished: "Finished",
+                rate_limited: "Steam rate limit reached", error: "Interrupted" })[progress.state]}
+              {" · "}{progress.processed}/{progress.total} games
+              {progress.failed > 0 && ` · ${progress.failed} incomplete`}
+            </div>
+          </PanelSectionRow>
+        )}
+        {notice && <PanelSectionRow><div role="status">{notice}</div></PanelSectionRow>}
         <PanelSectionRow>
           <div style={{ fontSize: "12px", opacity: 0.8, padding: "4px 0" }}>
             {cacheStats
-              ? `${cacheStats.entries} cached entries (${formatBytes(cacheStats.sizeBytes)})`
+              ? `${cacheStats.entries} records · ${cacheStats.headers} headers (${formatBytes(cacheStats.sizeBytes)})`
               : "Loading cache stats..."}
           </div>
         </PanelSectionRow>
@@ -371,13 +476,16 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ButtonItem
             layout="below"
-            disabled={clearing}
+            disabled={clearing || busy || running}
             onClick={() => void handleClearCache()}
           >
-            {clearing ? "Clearing Cache..." : "Clear Metadata Cache"}
+            {clearing ? "Clearing Cache..." : "Clear Offline Cache"}
           </ButtonItem>
         </PanelSectionRow>
 
+      </PanelSection>
+
+      <PanelSection title="Diagnostics">
         <PanelSectionRow>
           <ButtonItem
             layout="below"

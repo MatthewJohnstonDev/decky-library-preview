@@ -69,6 +69,8 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
           trailerMutedOverride={state.activeTrailerMuted}
           mediaCycleIndex={state.activeMediaCycleIndex}
           deferTrailer={state.deferTrailer}
+          offline={state.offline}
+          cachedHeader={state.cachedHeader}
           chromeHeaderHeight={state.chromeHeaderHeight}
           chromeFooterHeight={state.chromeFooterHeight}
           footerHintsSlot={state.footerHintsSlot}
@@ -83,7 +85,7 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
     if (state.footerHintsSlot) {
       return (
         <div
-          className="dlp-footer-bar-hints"
+          className={`dlp-footer-bar-hints${state.settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
           aria-hidden="true"
           style={{
             left: `${state.footerHintsSlot.left}px`,
@@ -101,7 +103,7 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
     }
 
     return (
-      <div className="dlp-prompt-pill" aria-hidden="true">
+      <div className={`dlp-prompt-pill${state.settings.reduceMotion ? " dlp-reduce-motion" : ""}`} aria-hidden="true">
         <span className="dlp-badge-key">{toggleLabel}</span>
         <span>Preview</span>
         {state.focusedPrompt.title && (

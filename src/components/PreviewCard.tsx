@@ -9,6 +9,7 @@ import type {
   PluginSettings,
   ViewportSize,
 } from "../types";
+import { mediaState } from "../utils/media";
 import { computeSplitInspectorPosition } from "../utils/positioning";
 import {
   formatHltbDisplay,
@@ -33,6 +34,8 @@ interface PreviewCardProps {
   trailerMutedOverride?: boolean | null;
   mediaCycleIndex?: number;
   deferTrailer?: boolean;
+  offline?: boolean;
+  cachedHeader?: string | null;
   chromeHeaderHeight?: number;
   chromeFooterHeight?: number;
   footerHintsSlot?: FooterHintsSlot | null;
@@ -49,6 +52,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   trailerMutedOverride,
   mediaCycleIndex = 0,
   deferTrailer = false,
+  offline = false,
+  cachedHeader,
   chromeHeaderHeight,
   chromeFooterHeight,
   footerHintsSlot,
@@ -64,22 +69,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   const isNonSteam =
     preview?.status === "non_steam" || localOverview?.isNonSteam === true;
 
-  const trailersList =
-    preview?.trailers && preview.trailers.length > 0
-      ? preview.trailers
-      : preview?.trailer
-      ? [preview.trailer]
-      : [];
-  const hasTrailerCandidate = trailersList.some((t) =>
-    Boolean(t.hlsUrl || t.mp4Url || t.webmUrl)
-  );
-  const hasMultipleMediaModes =
-    !isNonSteam &&
-    ((settings.autoPlayTrailer && trailersList.length > 1) ||
-      (settings.autoPlayTrailer &&
-        hasTrailerCandidate &&
-        (preview?.screenshots?.length ?? 0) > 0));
-
+  const media = mediaState(preview, settings, mediaCycleIndex, deferTrailer, offline);
+  const localOnly = offline || preview?.offline;
   const title =
     preview?.title || localOverview?.displayName || `Steam App ${target.appId}`;
 
@@ -96,14 +87,17 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     }
     addPoster(target.cardImageUrl);
   } else {
-    addPoster(preview?.headerImage);
-    addPoster(preview?.trailer?.thumbnail);
+    addPoster(cachedHeader);
+    if (!localOnly && cachedHeader === null) {
+      addPoster(preview?.headerImage);
+      addPoster(preview?.trailer?.thumbnail);
+    }
     for (const url of localOverview?.artworkCandidates ?? []) {
       addPoster(url);
     }
-    addPoster(
-      `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${target.appId}/header.jpg`
-    );
+    if (!localOnly && cachedHeader === null) {
+      addPoster(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${target.appId}/header.jpg`);
+    }
     addPoster(target.cardImageUrl);
   }
 
@@ -121,7 +115,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   const reviewCountLabel = formatReviewCount(preview?.totalReviews ?? 0);
   const hltbLabel = formatHltbDisplay(hltb, settings.hltbDisplay);
   const libraryStatusLabel = settings.showLibraryStatus
-    ? formatLibraryStatusLabel(localOverview)
+    ? formatLibraryStatusLabel(localOverview, true)
     : null;
   const effectiveDeckCategory =
     preview?.deckCategory || localOverview?.deckCategory || 0;
@@ -133,9 +127,9 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       ? getProtonDbBadgeInfo(preview?.protondbTier)
       : null;
   const effectiveMuted = trailerMutedOverride ?? settings.muteTrailer;
-  const muteShortcutLabel = getShortcutLabel(settings.muteShortcut);
+  const muteShortcutLabel = getShortcutLabel(media.mute);
   const toggleShortcutLabel = getShortcutLabel(settings.toggleShortcut);
-  const mediaCycleShortcutLabel = getShortcutLabel(settings.mediaCycleShortcut);
+  const mediaCycleShortcutLabel = getShortcutLabel(media.cycle);
 
   let metacriticClass = "dlp-metacritic";
   if (
@@ -153,6 +147,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   if (!isLoading && !preview?.shortDescription) {
     if (isNonSteam) {
       fallbackNotice = "Non-Steam shortcut in your library.";
+    } else if (localOnly && preview?.status !== "ok") {
+      fallbackNotice = "Store details haven’t been saved for this game yet.";
     } else if (preview?.status === "rate_limited") {
       fallbackNotice =
         "Steam Store API temporarily rate-limited. Try again in a moment.";
@@ -205,22 +201,6 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     );
   }
 
-  if (hltbLabel) {
-    statItems.push(
-      <span key="hltb" className="dlp-hltb-text" title="HowLongToBeat">
-        ⏱ {hltbLabel}
-      </span>
-    );
-  }
-
-  if (libraryStatusLabel) {
-    statItems.push(
-      <span key="lib" className="dlp-library-status">
-        {libraryStatusLabel}
-      </span>
-    );
-  }
-
   const developerSubtitle =
     preview?.developers?.length || preview?.releaseYear
       ? [preview?.developers?.[0], preview?.releaseYear]
@@ -232,11 +212,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     settings.showControlHints && footerHintsSlot
   );
   const descriptionText = preview?.shortDescription || fallbackNotice;
-  const hasFooterBarHints = Boolean(
-    (settings.autoPlayTrailer && hasTrailerCandidate && muteShortcutLabel) ||
-      (hasMultipleMediaModes && mediaCycleShortcutLabel) ||
-      toggleShortcutLabel
-  );
+  const hasFooterBarHints = Boolean(muteShortcutLabel || mediaCycleShortcutLabel || toggleShortcutLabel);
   const showAchievementsRow = Boolean(
     settings.showAchievements &&
       !isNonSteam &&
@@ -251,7 +227,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     <>
       {renderHintsInFooterBar && footerHintsSlot && hasFooterBarHints && (
         <div
-          className="dlp-footer-bar-hints"
+          className={`dlp-footer-bar-hints${settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
           aria-hidden="true"
           style={{
             left: `${footerHintsSlot.left}px`,
@@ -260,20 +236,18 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
             height: `${footerHintsSlot.height}px`,
           }}
         >
-          {settings.autoPlayTrailer &&
-            hasTrailerCandidate &&
-            muteShortcutLabel && (
-              <span className="dlp-footer-bar-item">
-                <span className="dlp-footer-bar-key">{muteShortcutLabel}</span>
-                <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
-              </span>
-            )}
-          {hasMultipleMediaModes && mediaCycleShortcutLabel && (
+          {muteShortcutLabel && (
+            <span className="dlp-footer-bar-item">
+              <span className="dlp-footer-bar-key">{muteShortcutLabel}</span>
+              <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
+            </span>
+          )}
+          {mediaCycleShortcutLabel && (
             <span className="dlp-footer-bar-item">
               <span className="dlp-footer-bar-key">
                 {mediaCycleShortcutLabel}
               </span>
-              <span>Next Media</span>
+              <span>{media.action}</span>
             </span>
           )}
           {toggleShortcutLabel && (
@@ -286,7 +260,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       )}
 
       <div
-        className="dlp-card dlp-card-split"
+        className={`dlp-card dlp-card-split${settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
         style={{
           left: `${pos.left}px`,
           top: `${pos.top}px`,
@@ -295,14 +269,13 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
         }}
       >
         <TrailerPlayer
-          trailer={preview?.trailer ?? null}
-          trailers={trailersList}
+          trailer={media.trailer}
+          trailerLabel={media.trailerLabel}
           posterCandidates={posterCandidates}
-          screenshots={preview?.screenshots}
-          screenshotSlideshow={settings.screenshotSlideshow && !isNonSteam}
-          mediaCycleIndex={mediaCycleIndex}
+          screenshots={media.slides}
+          slideStart={media.slideStart}
+          reduceMotion={settings.reduceMotion}
           fallbackTitle={title}
-          autoPlay={settings.autoPlayTrailer && !isNonSteam && !deferTrailer}
           muted={effectiveMuted}
           muteShortcutLabel={muteShortcutLabel}
           deckBadge={deckBadge}
@@ -316,6 +289,9 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           <div className="dlp-body-top">
             <div className="dlp-header-row">
               <h3 className="dlp-title">{title}</h3>
+              {(localOnly || preview?.stale) && (
+                <span className="dlp-offline">{localOnly ? "Offline" : "Cached"}</span>
+              )}
             </div>
 
             {developerSubtitle && (
@@ -324,16 +300,18 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
 
             {statItems.length > 0 ? (
               <div className="dlp-stat-strip">
-                {statItems.map((item, idx) => (
-                  <React.Fragment key={idx}>
-                    {idx > 0 && <span className="dlp-stat-sep">·</span>}
-                    {item}
-                  </React.Fragment>
-                ))}
+                {statItems}
               </div>
             ) : isLoading ? (
               <div className="dlp-shimmer" style={{ width: "62%" }} />
             ) : null}
+
+            {(hltbLabel || libraryStatusLabel) && (
+              <div className="dlp-stat-strip dlp-play-stats">
+                {hltbLabel && <span className="dlp-hltb-text" title="HowLongToBeat">⏱ {hltbLabel}</span>}
+                {libraryStatusLabel && <span className="dlp-library-status">{libraryStatusLabel}</span>}
+              </div>
+            )}
 
             {settings.showGenres &&
               preview?.genres &&
@@ -360,7 +338,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                 <AutoScrollDescription
                   text={descriptionText}
                   resetKey={`${target.appId}-${settings.splitWidth}`}
-                  active
+                  active={settings.descriptionSpeed > 0 && !settings.reduceMotion}
+                  speed={settings.descriptionSpeed}
                 />
               ) : null)}
           </div>
@@ -397,9 +376,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                     <span className="dlp-badge-key">A</span>
                     <span>Open</span>
                   </span>
-                  {settings.autoPlayTrailer &&
-                    hasTrailerCandidate &&
-                    muteShortcutLabel && (
+                  {muteShortcutLabel && (
                       <span className="dlp-hint-item">
                         <span className="dlp-badge-key">
                           {muteShortcutLabel}
@@ -407,12 +384,12 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                         <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
                       </span>
                     )}
-                  {hasMultipleMediaModes && mediaCycleShortcutLabel && (
+                  {mediaCycleShortcutLabel && (
                     <span className="dlp-hint-item">
                       <span className="dlp-badge-key">
                         {mediaCycleShortcutLabel}
                       </span>
-                      <span>Next Media</span>
+                      <span>{media.action}</span>
                     </span>
                   )}
                   {toggleShortcutLabel && (

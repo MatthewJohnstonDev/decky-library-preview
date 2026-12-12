@@ -232,7 +232,8 @@ export interface FoundCardMatch {
 export function findCardElementFromNode(
   node: Element | null | undefined
 ): FoundCardMatch | null {
-  if (node?.closest?.('[role="tab"], [role="tablist"], input, textarea, select')) {
+  if (node?.isConnected === false ||
+      node?.closest?.('[hidden], [aria-hidden="true"], [role="tab"], [role="tablist"], input, textarea, select')) {
     return null;
   }
   let cur: Element | null | undefined = node;

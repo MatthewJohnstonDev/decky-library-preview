@@ -157,6 +157,15 @@ export function getFocusedGamepadElement(): Element | null {
   }
 }
 
+export function installedGameIds(): number[] {
+  const apps = globalThis.appStore?.allApps ?? [];
+  return Array.from(new Set(apps.filter(app =>
+    app.app_type === 1 && app.appid > 0 && !isNonSteamAppId(app.appid) &&
+    !app.BIsModOrShortcut?.() &&
+    (app.local_per_client_data ?? app.GetPerClientData?.("local"))?.installed
+  ).map(app => app.appid)));
+}
+
 function lookupApp(appId: number) {
   const store = (globalThis as unknown as { appStore?: any }).appStore;
   const overview = store?.GetAppOverviewByAppID?.(appId) ??
@@ -235,10 +244,10 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
     const sizeRaw = Number(overview.size_on_disk ?? perClient?.bytes_total ?? 0);
     const sizeOnDiskBytes = Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 0;
     const minutesRaw = Number(
-      overview.minutes_playtime_forever ?? overview.nPlaytimeForever ?? 0
+      overview.minutes_playtime_forever ?? overview.nPlaytimeForever ?? NaN
     );
     const minutesPlayedForever =
-      Number.isFinite(minutesRaw) && minutesRaw > 0 ? minutesRaw : 0;
+      Number.isFinite(minutesRaw) && minutesRaw >= 0 ? minutesRaw : undefined;
 
     return {
       appId,

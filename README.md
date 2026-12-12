@@ -1,23 +1,30 @@
 # Library Preview (Decky Loader Plugin)
 
-A Decky Loader plugin for SteamOS and Steam Big Picture Mode built for **browsing your backlog**. Press **`R3`** on a game card in Steam�s Home or Library screen to toggle a **Split-Screen Side Inspector** that narrows Steam's grid cleanly to the left and displays a full-height trailer, auto-scrolling store description, Steam reviews, Metacritic, Steam Deck & ProtonDB compatibility, HowLongToBeat times, library status, and achievements flush on the right—with zero overlap.
+Press **R3** on a game in Steam Home or Library to open the inspector. Browse with the D-pad or switch Library tabs to compare games. Press **R3** again to return to the full grid.
 
-## Features
+## Inspector
 
-- **Shortcut-Toggled Split-Screen Side Inspector (`R3`)**:
-  - Press **`R3`** (configurable to `L3` or `Y`) on any focused game card to open or close the inspector—casual browsing stays 100% untouched until you invoke it.
-  - Narrows Steam's real Library/Home container cleanly to the left while docking a slim, full-height inspector flush on the right (`380 px` default, configurable `280–560 px`).
-  - Unifies Steam's top Header bar background seamlessly across the full screen and places controller shortcuts (`Y MUTE`, `L3 NEXT MEDIA`, `R3 CLOSE PREVIEW`) directly into Steam's bottom bar.
-- **Sticky Backlog Browse Session**:
-  - Once open, **D-pad flicking, scrolling, and switching Library tabs keep the inspector open and update smoothly in place** (~180 ms debounce). Press **`R3`** again to return to full-width Library.
-- **Full-Height Auto-Scrolling Description**:
-  - Descriptions automatically fill all remaining vertical space underneath the metadata and slowly auto-scroll with soft edge fades whenever a game's summary exceeds the available height.
-- **Multi-Trailer & Screenshot Cycling (`L3`) + Live Audio (`Y`)**:
-  - Edge-to-edge 16:9 HLS / MP4 / WebM trailer playback with smooth crossfade over instant header artwork and auto-fading status badges.
-  - Press **`L3`** (configurable) to skip to additional trailers or the screenshot slideshow, and **`Y`** to mute/unmute live.
-- **Clean Scannable Metadata**:
-  - **Steam Deck Verified + ProtonDB** compatibility badges on the media frame.
-  - **Single inline stat strip** combining Steam Reviews, Metacritic, HowLongToBeat times, and optional local Library Status (`Installed · 18 GB`, `Unplayed`, or playtime).
+The inspector starts at 380 px wide and keeps the media frame at 16:9. Choose a width from 280 to 560 px in Quick Access. Steam reviews and Metacritic share the first row. The second row shows available HowLongToBeat estimates, playtime and installed size. Achievements stay at the bottom.
+
+In **Displayed Details**, set **Description Auto-Scroll** to Off, Slow, Normal or Fast. Long summaries pause for four seconds before scrolling. **Reduce Motion** keeps text and screenshots still, removes entrance animations and waits for a button press before playing a trailer.
+
+## Playback
+
+Choose a **Playback Mode** in **Trailers & Media**.
+
+- **Automatic** starts a muted trailer by default after you settle on a game.
+- **On demand** shows artwork first. Press **L3** to start a trailer, then press again to cycle through available media.
+- **Screenshots only** cycles through store screenshots without loading video. Press **L3** to advance manually.
+
+Use **Y** to mute or unmute a trailer. The footer shows available actions. You can reassign the buttons in Quick Access.
+
+## Offline library
+
+The plugin saves store details and header artwork as you browse. Before travelling, open **Offline Library → Preload Installed Games** while connected. Preloading runs in the background and can be stopped from the same panel. It skips non-Steam shortcuts and uses Steam, plus ProtonDB and HowLongToBeat when enabled. If Steam limits requests, try again later. Already cached items are reused.
+
+An **Offline** label appears when the browser reports no connection or a store connection fails. **Cached** marks older data while the plugin tries to refresh it. Videos and screenshot slideshows require a connection.
+
+The cache defaults to 128 MB. Choose a limit between 32 and 512 MB, or use **Clear Offline Cache** to remove saved data. If the library exceeds the limit, older header images are removed first.
 
 ## Installation on Steam Deck
 

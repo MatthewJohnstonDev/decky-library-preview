@@ -21,6 +21,7 @@ const hooks = registerHooks({
   },
 });
 const { previewController: controller } = await import("../src/previewController.ts");
+const { installedGameIds } = await import("../src/utils/steamClient.ts");
 const { settingsStore } = await import("../src/settingsStore.ts");
 hooks.deregister();
 
@@ -80,6 +81,7 @@ async function setup(t, settings = {}) {
     save_settings: patch => patch,
     get_preview_details: appId => ({ appId, status: "ok", title: "Game " + appId }),
     get_preview_extra: () => ({}),
+    get_header_art: () => null,
   };
   globalThis.rpc = async (name, ...args) => {
     calls.push([name, ...args]);
@@ -95,7 +97,7 @@ async function setup(t, settings = {}) {
   });
   await settingsStore.init();
   await settingsStore.setPatch({
-    enabled: true, hltbDisplay: "off", showAchievements: false, showCompatibilityBadges: false,
+    enabled: true, playbackMode: "automatic", hltbDisplay: "off", showAchievements: false, showCompatibilityBadges: false,
     showTriggerPrompt: true, ...settings,
   });
   controller.start();
@@ -107,6 +109,61 @@ async function setup(t, settings = {}) {
     advance(delay) { const run = timers.get(delay); timers.delete(delay); run(); },
   };
 }
+
+test("installed game discovery excludes tools, shortcuts, duplicates and remote-only games", async t => {
+  await setup(t);
+  const game = { appid: 42, app_type: 1, local_per_client_data: { installed: true } };
+  globalThis.appStore.allApps = [game, game, { ...game, appid: 1, app_type: 4 },
+    { ...game, appid: 3, BIsModOrShortcut: () => true }, { ...game, appid: 4, local_per_client_data: {} }];
+  assert.deepEqual(installedGameIds(), [42]);
+});
+
+test("on-demand buttons only capture available actions and reset on a new card", async t => {
+  const { api, events, toggle, card, mutate, advance } = await setup(t, { playbackMode: "on_demand" });
+  api.get_preview_details = appId => ({ appId, status: "ok", trailer: appId === 42 ? {mp4Url: "a"} : null });
+  const press = button => {
+    let consumed = false;
+    events.vgp_onbuttondown({ detail: {button}, preventDefault() { consumed = true; }, stopPropagation() {} });
+    return consumed;
+  };
+  toggle();
+  await flush();
+  assert.equal(press(4), false);
+  assert.equal(press(15), true);
+  assert.equal(state().activeMediaCycleIndex, 1);
+  assert.equal(press(4), true);
+  card.appId = 43;
+  mutate(card);
+  advance(180);
+  await flush();
+  assert.equal(state().activeMediaCycleIndex, 0);
+  assert.equal(press(4), false);
+  assert.equal(press(15), false);
+});
+
+test("offline browsing uses cache-only requests and refreshes the active card on reconnect", async t => {
+  const { api, calls, events, win, toggle } = await setup(t, { hltbDisplay: "main" });
+  win.navigator = { onLine: false };
+  events.offline();
+  api.get_preview_details = (appId, allowStale, cacheOnly) => ({
+    appId, status: "ok", title: cacheOnly ? "Cached" : "Updated", stale: cacheOnly,
+  });
+  api.get_hltb_time = () => ({ status: "not_found" });
+  api.get_header_art = () => "data:image/jpeg;base64,AA==";
+  toggle();
+  await flush();
+  assert.equal(state().activePreview.title, "Cached");
+  assert.equal(state().cachedHeader, "data:image/jpeg;base64,AA==");
+  assert.equal(calls.some(c => c[0] === "get_preview_extra"), false);
+  for (const name of ["get_hltb_time", "get_header_art", "get_preview_details"]) {
+    assert.equal(calls.find(c => c[0] === name)?.at(-1), true);
+  }
+  win.navigator.onLine = true;
+  events.online();
+  await flush();
+  assert.equal(state().activePreview.title, "Updated");
+  assert.equal(state().offline, false);
+});
 
 test("unrelated changes, disabled features and blocked routes avoid unnecessary work", async t => {
   const { counts, win, events, mutate, toggle, calls, frame } = await setup(t);
@@ -142,6 +199,40 @@ test("unrelated changes, disabled features and blocked routes avoid unnecessary 
   events.vgp_ondirection();
   frame();
   assert.deepEqual(counts, blocked);
+});
+
+test("Library tab changes keep the preview open and R3 usable with focus on the tab header", async t => {
+  const { win, events, card, toggle, frame, advance } = await setup(t);
+  toggle();
+  await flush();
+  card.isConnected = false;
+  const tab = { ...card, isConnected: true, closest: () => tab };
+  win.document.activeElement = tab;
+  win.location.pathname = "/library/installed";
+  events.popstate();
+  frame();
+  assert.equal(state().sessionOpen, true);
+  assert.equal(state().activePreview.appId, 42);
+
+  const next = { ...card, isConnected: true, appId: 43,
+    classList: { contains: name => name === "gpfocus" } };
+  const hidden = { ...next, appId: 42,
+    closest: selector => selector.includes("aria-hidden") ? hidden : null };
+  win.document.querySelectorAll = selector => selector === ".gpfocus" ? [tab, next, hidden] : [];
+  events.vgp_ondirection();
+  frame();
+  advance(180);
+  await flush();
+  assert.equal(state().activePreview.appId, 43);
+  toggle();
+  assert.equal(state().sessionOpen, false);
+  toggle();
+  assert.equal(state().activeTarget.appId, 43);
+
+  win.location.pathname = "/library/home";
+  events.popstate();
+  frame();
+  assert.equal(state().sessionOpen, false);
 });
 
 test("recycled cards debounce playback and ignore late metadata after switching", async t => {

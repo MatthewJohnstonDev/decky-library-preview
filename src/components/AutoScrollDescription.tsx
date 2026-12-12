@@ -4,13 +4,13 @@ interface AutoScrollDescriptionProps {
   text: string;
   resetKey: string | number;
   active: boolean;
+  speed: number;
 }
 
-const TOP_PAUSE_MS = 2200;
+const TOP_PAUSE_MS = 4000;
 const BOTTOM_PAUSE_MS = 2600;
 const FADE_OUT_MS = 260;
 const FADE_IN_MS = 260;
-const SCROLL_SPEED_PX_PER_SEC = 18;
 const MIN_OVERFLOW_PX = 4;
 
 type ScrollMaskState = "none" | "top" | "mid" | "bottom";
@@ -24,6 +24,7 @@ export const AutoScrollDescription: React.FC<AutoScrollDescriptionProps> = ({
   text,
   resetKey,
   active,
+  speed,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLParagraphElement | null>(null);
@@ -85,13 +86,13 @@ export const AutoScrollDescription: React.FC<AutoScrollDescriptionProps> = ({
     function startCycle() {
       setMaskState("top");
       play([{ transform: top }, { transform: nearTop }],
-        2000 / SCROLL_SPEED_PX_PER_SEC, TOP_PAUSE_MS, scrollToBottom);
+        2000 / speed, TOP_PAUSE_MS, scrollToBottom);
     }
 
     function scrollToBottom() {
       setMaskState("mid");
       play([{ transform: nearTop }, { transform: bottom }],
-        (overflowPx - 2) * 1000 / SCROLL_SPEED_PX_PER_SEC, 0, fadeAtBottom);
+        (overflowPx - 2) * 1000 / speed, 0, fadeAtBottom);
     }
 
     function fadeAtBottom() {
@@ -113,7 +114,7 @@ export const AutoScrollDescription: React.FC<AutoScrollDescriptionProps> = ({
         animation.cancel();
       }
     };
-  }, [active, overflowPx, text, resetKey]);
+  }, [active, speed, overflowPx, text, resetKey]);
 
   const viewportClass =
     maskState === "none"

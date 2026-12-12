@@ -1,4 +1,5 @@
-import { fetchGamePreview, fetchHltbTime, fetchPreviewExtra } from "./api";
+import { mediaState } from "./utils/media";
+import { fetchHeader, fetchGamePreview, fetchHltbTime, fetchPreviewExtra } from "./api";
 import { diagnosticsStore } from "./diagnosticsStore";
 import { settingsStore } from "./settingsStore";
 import {
@@ -54,7 +55,7 @@ import {
   isSideMenuOpen,
   resolveSPWindow,
 } from "./utils/steamClient";
-import { isPreviewAllowedOnRoute } from "./utils/previewRoute";
+import { getPreviewPage, isPreviewAllowedOnRoute } from "./utils/previewRoute";
 import { getShortcutButtonCode } from "./utils/reviewHelpers";
 import { AsyncLruCache } from "./utils/memoryCache";
 import { getFocusNavController } from "@decky/ui";
@@ -80,6 +81,9 @@ export interface PreviewOverlayState {
   activeTrailerMuted: boolean | null;
   activeMediaCycleIndex: number;
   deferTrailer: boolean;
+  offline: boolean;
+  // undefined while loading, null when the player should use its fallback URLs.
+  cachedHeader: string | null | undefined;
   chromeHeaderHeight: number;
   chromeFooterHeight: number;
   footerHintsSlot: FooterHintsSlot | null;
@@ -119,7 +123,7 @@ function summarizeElement(el: Element | null | undefined): string {
 
 class PreviewController {
   private started = false;
-  private sessionPath = "";
+  private sessionPage: ReturnType<typeof getPreviewPage> = null;
   private state: PreviewOverlayState = {
     portalContainer: null,
     activeTarget: null,
@@ -132,6 +136,8 @@ class PreviewController {
     activeTrailerMuted: null,
     activeMediaCycleIndex: 0,
     deferTrailer: false,
+    offline: false,
+    cachedHeader: null,
     chromeHeaderHeight: 48,
     chromeFooterHeight: 48,
     footerHintsSlot: null,
@@ -204,9 +210,10 @@ class PreviewController {
 
   private setState(patch: Partial<PreviewOverlayState>, layoutChanged = false): void {
     if (patch.sessionOpen === false) {
-      this.sessionPath = "";
+      this.sessionPage = null;
       this.clearTrailerTimer();
       patch.deferTrailer = false;
+      patch.cachedHeader = null;
     }
     this.state = { ...this.state, ...patch };
     if (layoutChanged || "activeTarget" in patch || "focusedPrompt" in patch ||
@@ -390,7 +397,9 @@ class PreviewController {
     void settingsStore.init();
     this.settingsUnsub = settingsStore.subscribe((next) => {
       const previous = this.state.settings;
-      this.setState({ settings: next });
+      const resetMedia = next.playbackMode !== previous.playbackMode || next.reduceMotion !== previous.reduceMotion;
+      if (resetMedia) this.clearTrailerTimer();
+      this.setState({ settings: next, ...(resetMedia && { activeMediaCycleIndex: 0, deferTrailer: false }) });
       this.requestFocusSync?.();
       const appId = this.state.activeTarget?.appId;
       if (next.enabled && appId && this.state.activePreview?.status === "ok") {
@@ -462,7 +471,7 @@ class PreviewController {
   }
 
   toggleActiveTrailerMute(): void {
-    if (!this.state.activeTarget || !this.state.settings.autoPlayTrailer) return;
+    if (!this.state.activeTarget) return;
     const currentMuted =
       this.state.activeTrailerMuted ?? this.state.settings.muteTrailer;
     this.setState({ activeTrailerMuted: !currentMuted });
@@ -570,10 +579,11 @@ class PreviewController {
   private fetchPreviewCached(appId: number): Promise<GamePreviewData> {
     const generation = this.cacheGeneration;
     return this.memoryCache.getOrFetch(appId, async () => {
-      const initial = await fetchGamePreview(appId);
-      if (!initial.stale || generation !== this.cacheGeneration) return initial;
+      const initial = await fetchGamePreview(appId, true, this.state.offline);
+      if (!initial.stale || this.state.offline || generation !== this.cacheGeneration) return initial;
       if (this.state.activeTarget?.appId === appId) {
         this.setState({ activePreview: initial });
+        void this.loadHeader(appId, true);
       }
       // Coalesce revalidation with the original request, including rapid A-B-A navigation.
       try {
@@ -585,7 +595,18 @@ class PreviewController {
     });
   }
 
+  private async loadHeader(appId: number, cacheOnly: boolean): Promise<void> {
+    const generation = this.cacheGeneration;
+    const target = this.state.activeTarget;
+    const header = await fetchHeader(appId, cacheOnly).catch(() => null);
+    if (this.state.activeTarget === target && generation === this.cacheGeneration &&
+        (!cacheOnly || this.state.cachedHeader === undefined)) {
+      this.setState({ cachedHeader: header });
+    }
+  }
+
   private async loadExtra(appId: number, kind: PreviewExtraKind): Promise<void> {
+    if (this.state.offline) return;
     const generation = this.cacheGeneration;
     try {
       const patch = await this.extraCache.getOrFetch(
@@ -604,7 +625,7 @@ class PreviewController {
   private fetchHltbCached(appId: number, gameName: string): Promise<HltbData> {
     const cacheKey = `${appId}:${gameName.trim().toLowerCase()}`;
     return this.hltbCache.getOrFetch(cacheKey, () =>
-      fetchHltbTime(appId, gameName)
+      fetchHltbTime(appId, gameName, this.state.offline)
     );
   }
 
@@ -683,12 +704,14 @@ class PreviewController {
       focusedPrompt: null,
       sessionOpen: true,
       activePreview: initial,
+      cachedHeader: undefined,
       activeLocalOverview: overview,
       activeHltb: null,
       activeAchievements: null,
       activeTrailerMuted: preserveMute ? this.state.activeTrailerMuted : null,
       activeMediaCycleIndex: 0,
-      deferTrailer: preserveMute && this.state.settings.autoPlayTrailer && !isNonSteam,
+      deferTrailer: preserveMute && this.state.settings.playbackMode === "automatic" &&
+        !this.state.settings.reduceMotion && !this.state.offline && !isNonSteam,
     });
     this.scheduleTrailer();
     diagnosticsStore.update({
@@ -712,7 +735,12 @@ class PreviewController {
         diagnosticsStore.update({ lastTitle: preview.title });
         if (!overview?.displayName) void this.loadHltbForApp(appId, preview.title);
       }
-      if (preview.status !== "ok" || preview.stale) return;
+      if (preview.status !== "ok") {
+        this.setState({ cachedHeader: null });
+        return;
+      }
+      void this.loadHeader(appId, this.state.offline || !!preview.offline);
+      if (preview.stale || this.state.offline || preview.offline) return;
       if (!preview.reviewsReady) void this.loadExtra(appId, "reviews");
       if (this.state.settings.showCompatibilityBadges && !preview.protondbReady) {
         void this.loadExtra(appId, "protondb");
@@ -720,7 +748,7 @@ class PreviewController {
     } catch (err) {
       if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
       diagnosticsStore.update({ lastError: `fetchGamePreview(${appId}): ${String(err)}` });
-      this.setState({ activePreview: { ...placeholder, status: "error" } });
+      this.setState({ activePreview: { ...placeholder, status: "error" }, cachedHeader: null });
     }
   }
 
@@ -729,6 +757,19 @@ class PreviewController {
     if (!spDoc || !spDoc.head || !spDoc.body) return;
 
     this.spWin = spWin;
+    this.setState({ offline: spWin.navigator?.onLine === false });
+    const syncConnection = () => {
+      const offline = spWin.navigator?.onLine === false;
+      if (offline === this.state.offline) return;
+      this.setState({ offline });
+      if (!offline) {
+        this.clearMemoryCache();
+        const target = this.state.activeTarget;
+        if (target) void this.loadPreviewForApp(target, true);
+      }
+    };
+    spWin.addEventListener("offline", syncConnection);
+    spWin.addEventListener("online", syncConnection);
     diagnosticsStore.update({
       spConnected: true,
       windowTitle: spDoc.title || "SP",
@@ -800,7 +841,8 @@ class PreviewController {
           };
         }
         if (diagnosticsStore.observing) diagnosticsStore.update({ focusedSummary: summarizeElement(activeEl) });
-        if (activeEl.closest('[role="tab"], [role="tablist"]')) return null;
+        // A tab header can retain DOM focus while gamepad focus moves to the grid.
+        // The card extractor excludes tab controls from each individual lookup.
         const fromActive = findCardElementFromNode(activeEl);
         if (fromActive) return fromActive;
       }
@@ -810,7 +852,6 @@ class PreviewController {
         if (!activeEl || activeEl === spDoc.body) {
           if (diagnosticsStore.observing) diagnosticsStore.update({ focusedSummary: summarizeElement(navEl) });
         }
-        if (navEl.closest('[role="tab"], [role="tablist"]')) return null;
         const fromNav = findCardElementFromNode(navEl);
         if (fromNav) return fromNav;
       }
@@ -853,7 +894,7 @@ class PreviewController {
 
     const dismissOnPageChange = (pathname: string): boolean => {
       if (!this.state.sessionOpen || !pathname) return false;
-      if (this.sessionPath === pathname) return false;
+      if (this.sessionPage === getPreviewPage(pathname)) return false;
       this.currentFocusedMatch = null;
       this.dismissPreview("page-changed");
       return true;
@@ -884,7 +925,7 @@ class PreviewController {
         return;
       }
 
-      if (!this.state.sessionOpen) this.sessionPath = latestRoute;
+      if (!this.state.sessionOpen) this.sessionPage = getPreviewPage(latestRoute);
       if (this.state.activeTarget?.element === el && this.state.activeTarget.appId === appId) {
         updateViewport();
         return;
@@ -1146,32 +1187,15 @@ class PreviewController {
         return;
       }
 
-      // 2. Media Cycle Shortcut (e.g. L3): skip to next trailer or screenshot slideshow
-      const cycleCode = getShortcutButtonCode(s.mediaCycleShortcut);
-      if (
-        cycleCode !== null &&
-        cycleCode !== toggleCode &&
-        buttonCode === cycleCode
-      ) {
+      const media = mediaState(this.state.activePreview, s, this.state.activeMediaCycleIndex,
+        this.state.deferTrailer, this.state.offline);
+      const cycle = buttonCode === getShortcutButtonCode(media.cycle);
+      const mute = buttonCode === getShortcutButtonCode(media.mute);
+      if (cycle || mute) {
         evt.preventDefault();
         evt.stopPropagation();
-        this.cycleActiveMedia();
-        return;
-      }
-
-      // 3. Mute Toggle Shortcut (e.g. Y)
-      if (s.autoPlayTrailer) {
-        const muteCode = getShortcutButtonCode(s.muteShortcut);
-        if (
-          muteCode !== null &&
-          muteCode !== toggleCode &&
-          muteCode !== cycleCode &&
-          buttonCode === muteCode
-        ) {
-          evt.preventDefault();
-          evt.stopPropagation();
-          this.toggleActiveTrailerMute();
-        }
+        if (cycle) this.cycleActiveMedia();
+        else this.toggleActiveTrailerMute();
       }
     };
 
@@ -1257,6 +1281,8 @@ class PreviewController {
       spDoc.removeEventListener("keydown", handleKeyDown as EventListener, true);
       spWin.removeEventListener("vgp_onbuttondown", handleGamepadButtonDown, true);
       spWin.removeEventListener("vgp_ondirection", syncFocusWithRaf, true);
+      spWin.removeEventListener("offline", syncConnection);
+      spWin.removeEventListener("online", syncConnection);
       spWin.removeEventListener("blur", handleBlur);
       spWin.removeEventListener("resize", updateViewport);
       spWin.removeEventListener("hashchange", syncFocusWithRaf);

@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
 import { FaImages, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TrailerInfo, TrailerResolution } from "../types";
@@ -6,13 +6,12 @@ import { computeMediaAspectRatio, trailerLevelCap } from "../utils/videoFraming"
 
 interface TrailerPlayerProps {
   trailer: TrailerInfo | null;
-  trailers?: TrailerInfo[];
+  trailerLabel: string | null;
   posterCandidates: string[];
-  screenshots?: string[];
-  screenshotSlideshow?: boolean;
-  mediaCycleIndex?: number;
+  screenshots: string[];
+  slideStart: number;
+  reduceMotion: boolean;
   fallbackTitle?: string;
-  autoPlay: boolean;
   muted: boolean;
   muteShortcutLabel?: string | null;
   deckBadge?: { label: string; tone: "verified" | "playable" | "unsupported" } | null;
@@ -25,13 +24,12 @@ interface TrailerPlayerProps {
 
 export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   trailer,
-  trailers,
+  trailerLabel,
   posterCandidates,
-  screenshots,
-  screenshotSlideshow = false,
-  mediaCycleIndex = 0,
+  screenshots: slidesList,
+  slideStart,
+  reduceMotion,
   fallbackTitle,
-  autoPlay,
   muted,
   muteShortcutLabel,
   deckBadge,
@@ -46,35 +44,11 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   const [isVideoReady, setIsVideoReady] = useState(false);
   const [videoAspectRatio, setVideoAspectRatio] = useState<number | null>(null);
   const [posterIndex, setPosterIndex] = useState(0);
-  const [slideIndex, setSlideIndex] = useState(0);
+  const [slideOffset, setSlideOffset] = useState(0);
+  const slideIndex = slideStart + slideOffset;
   const [badgeFaded, setBadgeFaded] = useState(false);
 
-  const playableTrailers = useMemo(() => {
-    if (!autoPlay) return [];
-    const list =
-      Array.isArray(trailers) && trailers.length > 0
-        ? trailers
-        : trailer
-        ? [trailer]
-        : [];
-    return list.filter((t) => Boolean(t && (t.hlsUrl || t.mp4Url || t.webmUrl)));
-  }, [autoPlay, trailer, trailers]);
-
-  const slidesList =
-    screenshots && screenshots.length > 0 ? screenshots : [];
-  const hasSlideshowMode =
-    (screenshotSlideshow || mediaCycleIndex > 0) && slidesList.length > 0;
-
-  const totalModes = playableTrailers.length + (hasSlideshowMode ? 1 : 0);
-  const effectiveModeIdx =
-    totalModes > 0 ? ((mediaCycleIndex % totalModes) + totalModes) % totalModes : 0;
-  const forcedSlideshow =
-    hasSlideshowMode && effectiveModeIdx >= playableTrailers.length;
-  const activeTrailer =
-    !forcedSlideshow && effectiveModeIdx < playableTrailers.length
-      ? playableTrailers[effectiveModeIdx]
-      : null;
-
+  const activeTrailer = trailer;
   const candidatesKey = posterCandidates.join("|");
   const slidesKey = slidesList.join("|");
 
@@ -83,8 +57,8 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   }, [candidatesKey]);
 
   useEffect(() => {
-    setSlideIndex(0);
-  }, [slidesKey, forcedSlideshow]);
+    setSlideOffset(0);
+  }, [slidesKey, reduceMotion, trailer]);
 
   const effectivePoster =
     posterIndex < posterCandidates.length ? posterCandidates[posterIndex] : null;
@@ -92,11 +66,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   const hasPlayableTrailer = Boolean(
     activeTrailer && (activeTrailer.hlsUrl || fallbackDirectUrl)
   );
-  const showSlideshow =
-    forcedSlideshow ||
-    (screenshotSlideshow &&
-      slidesList.length > 1 &&
-      (!hasPlayableTrailer || !isVideoReady));
+  const showSlideshow = slidesList.length > 0 && (!hasPlayableTrailer || !isVideoReady);
   const activePosterUrl = showSlideshow
     ? slidesList[slideIndex % slidesList.length]
     : effectivePoster;
@@ -113,15 +83,15 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
       setBadgeFaded(true);
     }, 2400);
     return () => window.clearTimeout(id);
-  }, [hasPlayableTrailer, isVideoReady, muted, mediaCycleIndex, activeTrailer?.hlsUrl, fallbackDirectUrl]);
+  }, [hasPlayableTrailer, isVideoReady, muted, activeTrailer?.hlsUrl, fallbackDirectUrl]);
 
   useEffect(() => {
-    if (!showSlideshow || slidesList.length <= 1) return;
+    if (reduceMotion || !showSlideshow || slidesList.length <= 1) return;
     const id = window.setInterval(() => {
-      setSlideIndex((prev) => (prev + 1) % slidesList.length);
+      setSlideOffset((prev) => (prev + 1) % slidesList.length);
     }, 3000);
     return () => window.clearInterval(id);
-  }, [showSlideshow, slidesList.length, slidesKey]);
+  }, [reduceMotion, showSlideshow, slidesList.length, slidesKey, slideStart]);
 
   // Sync mute and volume without tearing down the stream
   useEffect(() => {
@@ -316,11 +286,6 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     maxResolution,
   ]);
 
-  const trailerCounterLabel =
-    playableTrailers.length > 1
-      ? `Trailer ${effectiveModeIdx + 1}/${playableTrailers.length}`
-      : null;
-
   return (
     <div
       className="dlp-media"
@@ -442,7 +407,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
         >
           <span className="dlp-live-dot" />
           {muted ? <FaVolumeMute size={10} /> : <FaVolumeUp size={10} />}
-          <span>{trailerCounterLabel || (muted ? "Muted" : "Audio")}</span>
+          <span>{trailerLabel || (muted ? "Muted" : "Audio")}</span>
           {muteShortcutLabel && (
             <span className="dlp-badge-key">{muteShortcutLabel}</span>
           )}

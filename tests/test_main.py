@@ -290,6 +290,85 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         finally:
             await p2._unload()
 
+    async def test_playback_migration_and_reading_preferences(self):
+        self.plugin.settings_file.write_text('{"settingsVersion":5,"autoPlayTrailer":false}')
+        self.assertEqual(self.plugin._load_settings_from_disk()["playbackMode"], "screenshots")
+        await self.plugin.save_settings({"playbackMode": "on_demand", "descriptionSpeed": 0,
+                                         "reduceMotion": True, "cacheLimitMB": 64})
+        saved = self.plugin._load_settings_from_disk()
+        self.assertEqual(saved["playbackMode"], "on_demand")
+        self.assertEqual(saved["descriptionSpeed"], 0)
+        self.assertTrue(saved["reduceMotion"])
+        self.assertEqual(saved["cacheLimitMB"], 64)
+        invalid = await self.plugin.save_settings({"cacheLimitMB": -1, "descriptionSpeed": "fast"})
+        self.assertEqual(invalid["cacheLimitMB"], 128)
+        self.assertEqual(invalid["descriptionSpeed"], 18)
+
+    async def test_preload_installed_games_offline_and_clear(self):
+        sample = {"42": {"success": True, "data": {"name": "Sample"}}}
+        with (
+            patch.object(self.plugin, "_fetch_json_sync", return_value=sample),
+            patch.object(self.plugin, "_fetch_header_sync", return_value=("image/jpeg", b"abc")) as art,
+            patch.object(self.plugin, "_query_hltb_sync", return_value={"status": "ok", "mainHours": 7}),
+        ):
+            self.assertTrue(await self.plugin.start_preload([42, 42, 0, -1, 2500000000]))
+            self.assertFalse(await self.plugin.start_preload([42]))
+            await self.plugin._preload_task
+            art.assert_called_once()
+        stats = await self.plugin.get_cache_stats()
+        self.assertEqual(stats["headers"], 1)
+        self.assertEqual(stats["preload"], {"state": "finished", "total": 1, "processed": 1, "failed": 0})
+        self.plugin._db_conn.execute("UPDATE game_previews SET fetched_at=0")
+        self.plugin._db_conn.commit()
+        with (
+            patch.object(self.plugin, "_fetch_json_sync") as fetch,
+            patch.object(self.plugin, "_fetch_header_sync") as art,
+            patch.object(self.plugin, "_query_hltb_sync") as hltb,
+        ):
+            self.assertEqual((await self.plugin.get_preview_details(42, True, True))["title"], "Sample")
+            self.assertEqual((await self.plugin.get_hltb_time(42, "Sample", True))["mainHours"], 7)
+            self.assertTrue((await self.plugin.get_preview_details(43, True, True))["offline"])
+            self.assertEqual((await self.plugin.get_hltb_time(43, "Missing", True))["status"], "not_found")
+            self.assertEqual(await self.plugin.get_header_art(42, True), "data:image/jpeg;base64,YWJj")
+            self.assertEqual(await self.plugin.get_header_art(42), "data:image/jpeg;base64,YWJj")
+            await self.plugin.clear_cache()
+            self.assertIsNone(await self.plugin.get_header_art(42, True))
+            fetch.assert_not_called()
+            art.assert_not_called()
+            hltb.assert_not_called()
+
+    async def test_stop_preload_and_rate_limit(self):
+        await self.plugin.start_preload([1, 2])
+        await self.plugin.stop_preload()
+        self.assertEqual(self.plugin._preload["state"], "stopped")
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=main.RateLimitError()) as fetch:
+            await self.plugin.start_preload([3, 4])
+            await self.plugin._preload_task
+            self.assertEqual(self.plugin._preload["state"], "rate_limited")
+            fetch.assert_called_once()
+
+    async def test_cache_limit_evicts_old_headers_and_preserves_metadata(self):
+        self.plugin._write_cache(42, {"status": "ok", "title": "Kept"}, False)
+        db = self.plugin._db_conn
+        db.executemany("INSERT INTO headers VALUES (?, 'url', 'image/jpeg', zeroblob(524288), ?)",
+                       [(i, i) for i in range(65)])
+        db.commit()
+        await self.plugin.save_settings({"cacheLimitMB": 32})
+        self.assertLessEqual((await self.plugin.get_cache_stats())["sizeBytes"], 32 * 1024 * 1024)
+        self.assertIsNone(await self.plugin.get_header_art(1, True))
+        self.assertIsNotNone(await self.plugin.get_header_art(64, True))
+        self.assertEqual((await self.plugin.get_preview_details(42))["title"], "Kept")
+
+    async def test_network_errors_expire_in_one_minute(self):
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=OSError("offline")) as fetch:
+            self.assertTrue((await self.plugin.get_preview_details(42))["offline"])
+            await self.plugin.get_preview_details(42)
+            fetch.assert_called_once()
+            self.plugin._db_conn.execute("UPDATE game_previews SET fetched_at=fetched_at-61")
+            self.plugin._db_conn.commit()
+            await self.plugin.get_preview_details(42)
+            self.assertEqual(fetch.call_count, 2)
+
     async def test_non_steam_app_id_short_circuits(self) -> None:
         res = await self.plugin.get_game_preview(2500000000)
         self.assertEqual(res["status"], "non_steam")

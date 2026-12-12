@@ -21,8 +21,20 @@ export async function updateSettings(
   );
 }
 
-export function fetchGamePreview(appId: number, allowStale = true): Promise<GamePreviewData> {
-  return call<[number, boolean], GamePreviewData>("get_preview_details", appId, allowStale);
+export function fetchGamePreview(appId: number, allowStale = true, cacheOnly = false): Promise<GamePreviewData> {
+  return call<[number, boolean, boolean], GamePreviewData>("get_preview_details", appId, allowStale, cacheOnly);
+}
+
+export function fetchHeader(appId: number, cacheOnly: boolean): Promise<string | null> {
+  return call<[number, boolean], string | null>("get_header_art", appId, cacheOnly);
+}
+
+export function startPreload(ids: number[]): Promise<boolean> {
+  return call<[number[]], boolean>("start_preload", ids);
+}
+
+export function stopPreload(): Promise<void> {
+  return call<[], void>("stop_preload");
 }
 
 export function fetchPreviewExtra(appId: number, kind: PreviewExtraKind): Promise<PreviewExtra> {
@@ -31,12 +43,14 @@ export function fetchPreviewExtra(appId: number, kind: PreviewExtraKind): Promis
 
 export async function fetchHltbTime(
   appId: number,
-  gameName: string
+  gameName: string,
+  cacheOnly = false
 ): Promise<HltbData> {
-  return call<[app_id: number, game_name: string], HltbData>(
+  return call<[number, string, boolean], HltbData>(
     "get_hltb_time",
     appId,
-    gameName
+    gameName,
+    cacheOnly
   );
 }
 

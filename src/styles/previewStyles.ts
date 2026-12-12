@@ -236,16 +236,36 @@ export const PREVIEW_STYLES = `
   color: #b7c5d3;
 }
 
-.dlp-stat-sep {
+.dlp-stat-strip + .dlp-play-stats {
+  margin-top: -5px;
+}
+
+.dlp-offline {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: #aebdce;
+}
+
+.dlp-play-stats .dlp-hltb-text + .dlp-library-status::before {
+  content: "·";
+  margin-right: 7px;
   color: rgba(255, 255, 255, 0.24);
   font-weight: 700;
 }
 
 .dlp-review-text {
   display: inline-flex;
+  flex: 1;
+  min-width: 0;
   align-items: center;
   gap: 4px;
   font-weight: 700;
+}
+
+.dlp-review-text > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dlp-review-positive {
@@ -295,13 +315,21 @@ export const PREVIEW_STYLES = `
 .dlp-hltb-text {
   color: #cfc2ff;
   font-weight: 600;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 .dlp-library-status {
   color: #93a7bc;
   font-weight: 500;
-  white-space: nowrap;
+}
+
+.dlp-play-stats {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.dlp-play-stats .dlp-library-status {
+  min-width: 0;
 }
 
 .dlp-genre-row {
@@ -620,6 +648,19 @@ export const PREVIEW_STYLES = `
   );
   background-size: 200% 100%;
   animation: dlp-shimmer-anim 1.2s infinite linear;
+}
+
+.dlp-reduce-motion.dlp-footer-bar-hints,
+.dlp-reduce-motion.dlp-prompt-pill,
+.dlp-reduce-motion.dlp-card,
+.dlp-reduce-motion .dlp-shimmer {
+  animation: none;
+  transform: none;
+  opacity: 1;
+}
+
+.dlp-reduce-motion * {
+  transition: none;
 }
 
 @keyframes dlp-shimmer-anim {

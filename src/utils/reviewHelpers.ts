@@ -73,17 +73,17 @@ export function formatHltbDisplay(
   }
 
   if (mode === "main") {
-    const t = formatHltbHours(hltb.mainHours ?? hltb.allStylesHours);
+    const t = formatHltbHours(hltb.mainHours);
     return t ? `Main ${t}` : null;
   }
 
   if (mode === "main_extra") {
-    const t = formatHltbHours(hltb.mainExtraHours ?? hltb.mainHours);
+    const t = formatHltbHours(hltb.mainExtraHours);
     return t ? `Main+ ${t}` : null;
   }
 
   if (mode === "completionist") {
-    const t = formatHltbHours(hltb.completionistHours ?? hltb.mainExtraHours ?? hltb.mainHours);
+    const t = formatHltbHours(hltb.completionistHours);
     return t ? `100% ${t}` : null;
   }
 
@@ -198,23 +198,25 @@ export function formatDiskSizeCompact(
 }
 
 export function formatLibraryStatusLabel(
-  overview: LocalAppOverview | null | undefined
+  overview: LocalAppOverview | null | undefined,
+  compact = false,
 ): string | null {
   if (!overview) return null;
   const parts: string[] = [];
 
   if (overview.isInstalled) {
     const size = formatDiskSizeCompact(overview.sizeOnDiskBytes);
-    parts.push(size ? `Installed · ${size}` : "Installed");
+    parts.push(size ? (compact ? size : `Installed · ${size}`) : "Installed");
   }
 
   const playtime = formatPlaytimeCompact(overview.minutesPlayedForever);
   if (playtime) {
     parts.push(playtime);
-  } else if (!overview.isNonSteam) {
+  } else if (!overview.isNonSteam && overview.minutesPlayedForever === 0) {
     parts.push("Unplayed");
   }
 
+  if (compact) parts.reverse();
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 

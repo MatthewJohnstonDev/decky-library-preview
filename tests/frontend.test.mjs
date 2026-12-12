@@ -1,4 +1,41 @@
 import test from "node:test";
+import { DEFAULT_SETTINGS } from "../src/types.ts";
+import { mediaState } from "../src/utils/media.ts";
+
+test("manual playback starts with artwork, skips unplayable sources and returns to artwork", () => {
+  const preview = { status: "ok", trailers: [{dashUrl: "x"}, {mp4Url: "a"}, {hlsUrl: "b"}], screenshots: ["c"] };
+  for (const options of [{ playbackMode: "on_demand" }, { reduceMotion: true }]) {
+    const get = index => mediaState(preview, { ...DEFAULT_SETTINGS, ...options }, index);
+    assert.equal(get(0).trailer, null);
+    assert.equal(get(0).action, "Play Trailer");
+    assert.deepEqual(get(0).slides, []);
+    assert.equal(get(0).mute, "none");
+    assert.equal(get(1).trailer.mp4Url, "a");
+    assert.equal(get(1).mute, "y");
+    assert.equal(get(2).trailerLabel, "Trailer 2/2");
+    assert.deepEqual(get(3).slides, ["c"]);
+    assert.equal(get(3).mute, "none");
+    assert.equal(get(4).action, "Play Trailer");
+  }
+});
+
+test("static and offline modes never select a trailer or claim its audio button", () => {
+  const game = { status: "ok", trailer: { mp4Url: "a" }, screenshots: ["s1", "s2"] };
+  const screenshots = { ...DEFAULT_SETTINGS, playbackMode: "screenshots", screenshotSlideshow: false };
+  const still = mediaState(game, screenshots, 1);
+  assert.equal(still.slideStart, 1);
+  assert.equal(still.trailer, null);
+  assert.equal(still.mute, "none");
+  assert.equal(still.action, "Next Screenshot");
+  const offline = mediaState(game, DEFAULT_SETTINGS, 0, false, true);
+  assert.deepEqual(offline.slides, []);
+  assert.equal(offline.trailer, null);
+  assert.equal(offline.cycle, "none");
+  assert.equal(mediaState(game, DEFAULT_SETTINGS, 0, true).trailer, null);
+  assert.equal(mediaState(game, DEFAULT_SETTINGS, 0).trailer.mp4Url, "a");
+  assert.equal(mediaState(game, { ...DEFAULT_SETTINGS, playbackMode: "on_demand",
+    mediaCycleShortcut: "r3" }, 0).cycle, "l3");
+});
 import { isPreviewAllowedOnRoute } from "../src/utils/previewRoute.ts";
 import assert from "node:assert/strict";
 
@@ -220,6 +257,7 @@ test("formatHltbHours and formatHltbDisplay support all config modes", () => {
   };
 
   assert.equal(formatHltbDisplay(sampleHltb, "off"), null);
+  assert.equal(formatHltbDisplay({status: "ok", mainHours: 8}, "completionist"), null);
   assert.equal(formatHltbDisplay(sampleHltb, "main"), "Main 60h");
   assert.equal(formatHltbDisplay(sampleHltb, "main_extra"), "Main+ 101h");
   assert.equal(formatHltbDisplay(sampleHltb, "completionist"), "100% 134.5h");
@@ -392,6 +430,9 @@ test("clampMediaAspectRatio and computeMediaAspectRatio match trailer aspect rat
 test("Library status and generic shortcut helpers format cleanly", () => {
   assert.equal(getShortcutButtonCode("r3"), 16);
   assert.equal(getShortcutLabel("r3"), "R3");
+  assert.equal(formatLibraryStatusLabel({ isNonSteam: false }, true), null);
+  assert.equal(formatLibraryStatusLabel({ isInstalled: true, minutesPlayedForever: 150,
+    sizeOnDiskBytes: 512 * 1024 * 1024 }, true), "2.5h played · 512 MB");
   assert.equal(formatPlaytimeCompact(0), null);
   assert.equal(formatPlaytimeCompact(35), "35m played");
   assert.equal(formatPlaytimeCompact(150), "2.5h played");
@@ -800,7 +841,7 @@ test("resolveSteamChromeMetrics unifies top Header and finds empty bottom BasicF
 
 test("preview opens only on enabled Home and Library browsing routes", () => {
   const settings = { enabled: true, showOnHome: true, showOnLibrary: true };
-  for (const path of ["/", "/home", "/library/home", "/library", "/library/collection/42", "/library/all/?tab=1"]) {
+  for (const path of ["/", "/home", "/library/home", "/library", "/library/collection/42", "/library/tab/installed", "/library/all/?tab=1"]) {
     assert.equal(isPreviewAllowedOnRoute(path, settings), true, path);
   }
   for (const path of ["", "/index.html", "/wishlist", "/library/app/42", "/store/home", "/library/settings", "/library/wishlist", "/other/library"]) {

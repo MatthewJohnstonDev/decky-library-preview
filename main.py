@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import difflib
 import html
 import json
@@ -21,6 +22,8 @@ import decky
 VALID_CACHE_TTL_SECONDS = 7 * 24 * 3600  # 7 days
 HLTB_CACHE_TTL_SECONDS = 14 * 24 * 3600  # 14 days
 ERROR_CACHE_TTL_SECONDS = 6 * 3600       # 6 hours
+TRANSIENT_ERROR_SECONDS = 60
+MAX_HEADER_BYTES = 1024 * 1024
 RATE_LIMIT_COOLDOWN_SECONDS = 120        # 2 minutes
 HLTB_CONFIG_TTL_SECONDS = 3600           # 1 hour
 HLTB_TOKEN_TTL_SECONDS = 600             # 10 minutes
@@ -41,7 +44,11 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "toggleShortcut": "r3",
     "mediaCycleShortcut": "l3",
     "showTriggerPrompt": True,
-    "autoPlayTrailer": True,
+    "autoPlayTrailer": True,  # Compatibility with existing settings
+    "playbackMode": "automatic",
+    "descriptionSpeed": 18,
+    "reduceMotion": False,
+    "cacheLimitMB": 128,
     "muteTrailer": True,
     "muteShortcut": "y",
     "screenshotSlideshow": True,
@@ -414,6 +421,20 @@ def _build_ssl_context() -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
+def _media_settings(raw: Dict[str, Any], merged: Dict[str, Any]) -> None:
+    if "playbackMode" in raw:
+        mode = raw["playbackMode"]
+        merged["playbackMode"] = mode if mode in ("automatic", "on_demand", "screenshots") else "automatic"
+    elif "autoPlayTrailer" in raw:
+        merged["playbackMode"] = "automatic" if raw["autoPlayTrailer"] else "screenshots"
+    merged["autoPlayTrailer"] = merged["playbackMode"] == "automatic"
+    for key, choices in (("descriptionSpeed", (0, 10, 18, 26)), ("cacheLimitMB", (32, 64, 128, 256, 512))):
+        if key in raw:
+            merged[key] = raw[key] if type(raw[key]) is int and raw[key] in choices else DEFAULT_SETTINGS[key]
+    if "reduceMotion" in raw:
+        merged["reduceMotion"] = bool(raw["reduceMotion"])
+
+
 class RateLimitError(Exception):
     """Raised when Steam Store API responds with HTTP 429."""
 
@@ -428,6 +449,10 @@ class Plugin:
         self._inflight: Dict[int, asyncio.Task[Dict[str, Any]]] = {}
         self._hltb_inflight: Dict[str, asyncio.Task[Dict[str, Any]]] = {}
         self._extra_inflight: Dict[Tuple[int, str], asyncio.Task[Dict[str, Any]]] = {}
+        self._header_inflight: Dict[int, asyncio.Task] = {}
+        self._header_slots = asyncio.Semaphore(2)
+        self._preload_task: Optional[asyncio.Task] = None
+        self._preload = {"state": "idle", "total": 0, "processed": 0, "failed": 0}
         self._hltb_init_lock = threading.Lock()
         self._hltb_slots = asyncio.Semaphore(2)
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
@@ -459,7 +484,8 @@ class Plugin:
         decky.logger.info("Library Preview plugin backend initialized.")
 
     async def _unload(self) -> None:
-        for pending in (self._inflight, self._extra_inflight, self._hltb_inflight):
+        await self.stop_preload()
+        for pending in (self._inflight, self._extra_inflight, self._hltb_inflight, self._header_inflight):
             for task in pending.values():
                 task.cancel()
             pending.clear()
@@ -503,10 +529,40 @@ class Plugin:
                 """
             )
             self._db_conn.execute(
+                "CREATE TABLE IF NOT EXISTS headers (app_id INTEGER PRIMARY KEY, "
+                "url TEXT NOT NULL, mime TEXT NOT NULL, image BLOB NOT NULL, fetched_at REAL NOT NULL)"
+            )
+            self._db_conn.execute(
                 "CREATE INDEX IF NOT EXISTS game_previews_by_error "
                 "ON game_previews(is_error)"
             )
             self._db_conn.commit()
+            self._trim_cache_locked()
+
+    def _trim_cache_locked(self) -> None:
+        """Keep the entire SQLite file within budget. Leave headroom after eviction."""
+        db = self._db_conn
+        if db is None:
+            return
+        budget = self.settings["cacheLimitMB"] * 1024 * 1024
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        if db.execute("PRAGMA page_count").fetchone()[0] * page_size <= budget:
+            return
+        # Drop oldest artwork first, retaining the smaller text records for offline use.
+        for table in ("headers", "hltb_cache", "game_previews"):
+            while True:
+                pages = db.execute("PRAGMA page_count").fetchone()[0]
+                free = db.execute("PRAGMA freelist_count").fetchone()[0]
+                if (pages - free) * page_size <= budget * 0.9:
+                    break
+                deleted = db.execute(
+                    f"DELETE FROM {table} WHERE rowid IN "
+                    f"(SELECT rowid FROM {table} ORDER BY fetched_at LIMIT 32)"
+                ).rowcount
+                if not deleted:
+                    break
+        db.commit()
+        db.execute("VACUUM")
 
     def _load_settings_from_disk(self) -> Dict[str, Any]:
         merged = dict(DEFAULT_SETTINGS)
@@ -525,6 +581,7 @@ class Plugin:
                         if key in raw:
                             merged[key] = raw[key]
 
+                    _media_settings(raw, merged)
                     if raw_version < SETTINGS_SCHEMA_VERSION:
                         # One-time v3 -> v4 upgrade: slim down default split panel width from 460px to 380px
                         if raw_version < 4 and merged.get("splitWidth") == 460:
@@ -575,8 +632,7 @@ class Plugin:
             merged["mediaCycleShortcut"] = mcs if mcs in SHORTCUT_MODES else "l3"
         if "showTriggerPrompt" in new_settings:
             merged["showTriggerPrompt"] = bool(new_settings["showTriggerPrompt"])
-        if "autoPlayTrailer" in new_settings:
-            merged["autoPlayTrailer"] = bool(new_settings["autoPlayTrailer"])
+        _media_settings(new_settings, merged)
         if "muteTrailer" in new_settings:
             merged["muteTrailer"] = bool(new_settings["muteTrailer"])
         if "trailerVolume" in new_settings:
@@ -625,7 +681,11 @@ class Plugin:
             self.settings_file.parent.mkdir(parents=True, exist_ok=True)
             with open(self.settings_file, "w", encoding="utf-8") as fh:
                 json.dump(sanitized, fh, indent=2)
+            old_limit = self.settings["cacheLimitMB"]
             self.settings = sanitized
+            if sanitized["cacheLimitMB"] < old_limit:
+                with self._db_lock:
+                    self._trim_cache_locked()
         except Exception as exc:
             decky.logger.error(f"Failed to save settings: {exc}")
         return dict(self.settings)
@@ -650,6 +710,8 @@ class Plugin:
             return None, False
 
         ttl = ERROR_CACHE_TTL_SECONDS if is_error else VALID_CACHE_TTL_SECONDS
+        if data.get("status") == "error":
+            ttl = TRANSIENT_ERROR_SECONDS
         schema_ok = data.get("schemaVersion") == CACHE_SCHEMA_VERSION
         # Version 5 previews from before progressive loading already contain
         # successful lookups. Keep them without refetching or migrating rows.
@@ -687,6 +749,7 @@ class Plugin:
                 (app_id, json.dumps(payload), time.time(), 1 if is_error else 0),
             )
             self._db_conn.commit()
+            self._trim_cache_locked()
 
     def _fetch_json_sync(self, url: str) -> Dict[str, Any]:
         req = urllib.request.Request(
@@ -769,7 +832,23 @@ class Plugin:
                     (json.dumps(current), app_id),
                 )
                 self._db_conn.commit()
+                self._trim_cache_locked()
         return patch
+
+    @staticmethod
+    async def _shared_request(pending: dict, key: Any, fetch: Any) -> Any:
+        # Stopping a preload must not cancel an inspector request for the same app.
+        task = pending.get(key)
+        if task is None:
+            task = asyncio.create_task(fetch())
+            pending[key] = task
+
+            def discard(completed: asyncio.Task) -> None:
+                if pending.get(key) is completed:
+                    pending.pop(key)
+
+            task.add_done_callback(discard)
+        return await asyncio.shield(task)
 
     async def get_preview_extra(self, app_id: int, kind: str) -> Dict[str, Any]:
         if not isinstance(app_id, int) or not 0 < app_id < 2147483648:
@@ -788,16 +867,10 @@ class Plugin:
             )
             return {kind + "Ready": True, **{k: cached.get(k) for k in keys}}
 
-        key = (app_id, kind)
-        if key in self._extra_inflight:
-            return await self._extra_inflight[key]
-        task = asyncio.create_task(self._resolve_extra(app_id, kind, self._cache_generation))
-        self._extra_inflight[key] = task
-        try:
-            return await task
-        finally:
-            if self._extra_inflight.get(key) is task:
-                del self._extra_inflight[key]
+        return await self._shared_request(
+            self._extra_inflight, (app_id, kind),
+            lambda: self._resolve_extra(app_id, kind, self._cache_generation),
+        )
 
     async def _resolve_preview(
         self,
@@ -873,10 +946,13 @@ class Plugin:
             if stale_data is not None and (
                 cache_generation is None or self._cache_generation == cache_generation
             ):
+                if isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError):
+                    return {**stale_data, "offline": True}
                 return stale_data
             error_payload = {
                 "appId": app_id,
                 "status": "error",
+                "offline": isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError),
                 "title": None,
                 "shortDescription": "",
                 "headerImage": None,
@@ -917,7 +993,7 @@ class Plugin:
             result.update(extra)
         return result
 
-    async def get_preview_details(self, app_id: int, allow_stale: bool = True) -> Dict[str, Any]:
+    async def get_preview_details(self, app_id: int, allow_stale: bool = True, cache_only: bool = False) -> Dict[str, Any]:
         try:
             numeric_id = int(app_id)
         except (TypeError, ValueError):
@@ -959,20 +1035,12 @@ class Plugin:
                 # An expired error or incompatible schema is not a usable fallback.
                 cached_data = None
 
-        existing_task = self._inflight.get(numeric_id)
-        if existing_task is not None and not existing_task.done():
-            return await existing_task
-
-        cache_generation = self._cache_generation
-        task = asyncio.create_task(
-            self._resolve_preview(numeric_id, cached_data, cache_generation=cache_generation)
+        if cache_only:
+            return {"appId": numeric_id, "status": "error", "cached": False, "offline": True}
+        return await self._shared_request(
+            self._inflight, numeric_id,
+            lambda: self._resolve_preview(numeric_id, cached_data, self._cache_generation),
         )
-        self._inflight[numeric_id] = task
-        try:
-            return await task
-        finally:
-            if self._inflight.get(numeric_id) is task:
-                self._inflight.pop(numeric_id, None)
 
     def _read_hltb_cache(self, cache_key: str) -> Tuple[Optional[Dict[str, Any]], bool]:
         with self._db_lock:
@@ -993,6 +1061,8 @@ class Plugin:
             return None, False
 
         ttl = ERROR_CACHE_TTL_SECONDS if is_error else HLTB_CACHE_TTL_SECONDS
+        if data.get("status") == "error":
+            ttl = TRANSIENT_ERROR_SECONDS
         schema_ok = data.get("schemaVersion") == HLTB_CACHE_SCHEMA_VERSION
         is_fresh = schema_ok and (time.time() - float(fetched_at)) < ttl
         data["cached"] = True
@@ -1025,6 +1095,7 @@ class Plugin:
                 (cache_key, json.dumps(payload), time.time(), 1 if is_error else 0),
             )
             self._db_conn.commit()
+            self._trim_cache_locked()
 
     def _fetch_text_sync(self, url: str, headers: Optional[Dict[str, str]] = None) -> str:
         req = urllib.request.Request(
@@ -1256,7 +1327,7 @@ class Plugin:
             )
             return err_payload
 
-    async def get_hltb_time(self, app_id: int, game_name: str) -> Dict[str, Any]:
+    async def get_hltb_time(self, app_id: int, game_name: str, cache_only: bool = False) -> Dict[str, Any]:
         norm = normalize_game_title(game_name)
         if not norm:
             return parse_hltb_entry(None)
@@ -1271,37 +1342,136 @@ class Plugin:
         if cached_data is not None and is_fresh:
             return cached_data
 
-        existing = self._hltb_inflight.get(cache_key)
-        if existing is not None and not existing.done():
-            return await existing
-
-        cache_generation = self._cache_generation
-        task = asyncio.create_task(
-            self._resolve_hltb(
-                cache_key,
-                numeric_id,
-                game_name,
-                cached_data,
-                cache_generation=cache_generation,
-            )
+        if cache_only:
+            return cached_data or parse_hltb_entry(None)
+        return await self._shared_request(
+            self._hltb_inflight, cache_key,
+            lambda: self._resolve_hltb(cache_key, numeric_id, game_name, cached_data, self._cache_generation),
         )
-        self._hltb_inflight[cache_key] = task
+
+    def _fetch_header_sync(self, url: str) -> Tuple[str, bytes]:
+        # Only accept a bounded image from the Steam CDN URL in cached appdetails.
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "https" or not (parsed.hostname or "").endswith(".steamstatic.com"):
+            raise ValueError("Unexpected artwork host")
+
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, *args):
+                return None
+
+        opener = urllib.request.build_opener(NoRedirect, urllib.request.HTTPSHandler(context=self._ssl_ctx))
+        with opener.open(url, timeout=REQUEST_TIMEOUT_SECONDS) as response:
+            mime = response.headers.get_content_type()
+            if mime not in ("image/jpeg", "image/png", "image/webp", "image/avif"):
+                raise ValueError("Unexpected header format")
+            image = response.read(MAX_HEADER_BYTES + 1)
+            if not image or len(image) > MAX_HEADER_BYTES:
+                raise ValueError("Invalid header size")
+            return mime, image
+
+    async def _download_header(self, app_id: int, url: str, generation: int) -> Optional[Tuple[str, bytes]]:
+        async with self._header_slots:
+            if generation != self._cache_generation:
+                return None
+            try:
+                mime, image = await asyncio.to_thread(self._fetch_header_sync, url)
+                with self._db_lock:
+                    if self._db_conn is None or generation != self._cache_generation:
+                        return None
+                    self._db_conn.execute(
+                        "INSERT OR REPLACE INTO headers VALUES (?, ?, ?, ?, ?)",
+                        (app_id, url, mime, image, time.time()),
+                    )
+                    self._db_conn.commit()
+                    self._trim_cache_locked()
+                return mime, image
+            except Exception as exc:
+                decky.logger.info(f"Header unavailable for app {app_id}: {exc}")
+                return None
+
+    async def get_header_art(self, app_id: int, cache_only: bool = False) -> Optional[str]:
+        if type(app_id) is not int or not 0 < app_id < 2147483648:
+            return None
+        preview, _ = self._read_cache(app_id)
+        url = (preview or {}).get("headerImage")
+        with self._db_lock:
+            if self._db_conn is None:
+                return None
+            row = self._db_conn.execute(
+                "SELECT url, mime, image FROM headers WHERE app_id = ?", (app_id,)
+            ).fetchone()
+        result = (row[1], row[2]) if row else None
+        if not cache_only and url and (not row or row[0] != url):
+            result = await self._shared_request(
+                self._header_inflight, app_id,
+                lambda: self._download_header(app_id, url, self._cache_generation),
+            ) or result
+        if not result:
+            return None
+        mime, image = result
+        return f"data:{mime};base64,{base64.b64encode(image).decode('ascii')}"
+
+    async def start_preload(self, app_ids: List[int]) -> bool:
+        if self._preload_task and not self._preload_task.done():
+            return False
+        ids = list(dict.fromkeys(i for i in app_ids if type(i) is int and 0 < i < 2147483648))
+        if not ids:
+            return False
+        self._preload = {"state": "running", "total": len(ids), "processed": 0, "failed": 0}
+        self._preload_task = asyncio.create_task(self._preload_installed(ids))
+        return True
+
+    async def _preload_installed(self, ids: List[int]) -> None:
+        progress = self._preload
         try:
-            return await task
-        finally:
-            if self._hltb_inflight.get(cache_key) is task:
-                self._hltb_inflight.pop(cache_key, None)
+            for index, app_id in enumerate(ids):
+                if index:
+                    await asyncio.sleep(1)
+                if self._rate_limit_until > time.time():
+                    progress["state"] = "rate_limited"
+                    return
+                data = await self.get_game_preview(app_id)
+                if data.get("status") == "rate_limited":
+                    progress["state"] = "rate_limited"
+                    return
+                if data.get("offline"):
+                    progress["state"] = "error"
+                    return
+                if data.get("status") != "ok":
+                    progress["failed"] += 1
+                else:
+                    header = await self.get_header_art(app_id)
+                    if not header:
+                        progress["failed"] += 1
+                    if self.settings["hltbDisplay"] != "off" and data.get("title"):
+                        await self.get_hltb_time(app_id, data["title"])
+                progress["processed"] += 1
+            progress["state"] = "finished"
+        except Exception as exc:
+            decky.logger.warning(f"Preload interrupted: {exc}")
+            progress["state"] = "error"
+
+    async def stop_preload(self) -> None:
+        task = self._preload_task
+        if task and not task.done():
+            self._preload["state"] = "stopped"
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def clear_cache(self) -> bool:
+        await self.stop_preload()
+        self._preload = {"state": "idle", "total": 0, "processed": 0, "failed": 0}
         try:
             with self._db_lock:
                 self._cache_generation += 1
                 self._inflight.clear()
                 self._extra_inflight.clear()
+                self._header_inflight.clear()
                 self._hltb_inflight.clear()
                 if self._db_conn is not None:
                     self._db_conn.execute("DELETE FROM game_previews")
                     self._db_conn.execute("DELETE FROM hltb_cache")
+                    self._db_conn.execute("DELETE FROM headers")
                     self._db_conn.commit()
                     try:
                         self._db_conn.execute("VACUUM")
@@ -1315,6 +1485,7 @@ class Plugin:
     async def get_cache_stats(self) -> Dict[str, Any]:
         entries = 0
         errors = 0
+        headers = 0
         size_bytes = 0
         try:
             with self._db_lock:
@@ -1326,6 +1497,7 @@ class Plugin:
                     if row:
                         entries = int(row[0] or 0)
                         errors = int(row[1] or 0)
+                    headers = self._db_conn.execute("SELECT COUNT(*) FROM headers").fetchone()[0]
                     hltb_row = self._db_conn.execute(
                         "SELECT COUNT(*) FROM hltb_cache"
                     ).fetchone()
@@ -1340,4 +1512,6 @@ class Plugin:
             "entries": entries,
             "errors": errors,
             "sizeBytes": size_bytes,
+            "headers": headers,
+            "preload": dict(self._preload),
         }

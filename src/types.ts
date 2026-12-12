@@ -1,3 +1,4 @@
+export type PlaybackMode = "automatic" | "on_demand" | "screenshots";
 export type TrailerResolution = 360 | 480 | 720 | 1080;
 export type HltbDisplayMode = "off" | "main" | "main_extra" | "completionist" | "all";
 export type ToggleShortcutMode = "r3" | "l3" | "y";
@@ -10,7 +11,10 @@ export interface PluginSettings {
   toggleShortcut: ToggleShortcutMode;
   mediaCycleShortcut: ShortcutMode;
   showTriggerPrompt: boolean;
-  autoPlayTrailer: boolean;
+  playbackMode: PlaybackMode;
+  descriptionSpeed: number;
+  reduceMotion: boolean;
+  cacheLimitMB: number;
   muteTrailer: boolean;
   muteShortcut: MuteShortcutMode;
   screenshotSlideshow: boolean;
@@ -35,7 +39,10 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   toggleShortcut: "r3",
   mediaCycleShortcut: "l3",
   showTriggerPrompt: true,
-  autoPlayTrailer: true,
+  playbackMode: "automatic",
+  descriptionSpeed: 18,
+  reduceMotion: false,
+  cacheLimitMB: 128,
   muteTrailer: true,
   muteShortcut: "y",
   screenshotSlideshow: true,
@@ -80,6 +87,7 @@ export type PreviewExtra = Partial<Pick<GamePreviewData,
 
 export interface GamePreviewData {
   stale?: boolean;
+  offline?: boolean;
   reviewsReady?: boolean;
   protondbReady?: boolean;
   appId: number;
@@ -164,7 +172,16 @@ export interface PositionedRect {
   height: number;
 }
 
+export interface PreloadStatus {
+  state: "idle" | "running" | "finished" | "stopped" | "rate_limited" | "error";
+  total: number;
+  processed: number;
+  failed: number;
+}
+
 export interface CacheStats {
+  preload: PreloadStatus;
+  headers: number;
   entries: number;
   errors: number;
   sizeBytes: number;
