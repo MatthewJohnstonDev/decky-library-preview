@@ -6,6 +6,9 @@
 
 Press **R3** on a game in Steam Home or Library to open the inspector. Browse with the D-pad or switch Library tabs to compare games. Press **R3** again to return to the full grid.
 
+> [!NOTE]
+> **Early development:** This plugin started out as a personal project for my own setup, so expect some rough edges and a bit of jank in places. It has not yet been tested across a wide variety of SteamOS devices, screen resolutions, or Linux gaming distros (such as Bazzite). If you hit layout quirks or bugs on your setup, feel free to open an [issue](https://github.com/MatthewJohnstonDev/decky-library-preview/issues).
+
 ## Inspector
 
 The inspector starts at 380 px wide and keeps the media frame at 16:9. Choose a width from 280 to 560 px in Quick Access. Steam reviews and Metacritic share the first row. The second row shows available HowLongToBeat estimates, playtime and installed size. Achievements stay at the bottom.
