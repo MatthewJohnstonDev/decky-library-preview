@@ -1,5 +1,9 @@
 # Library Preview (Decky Loader Plugin)
 
+[![Latest Release](https://img.shields.io/github/v/release/MatthewJohnstonDev/decky-library-preview)](https://github.com/MatthewJohnstonDev/decky-library-preview/releases/latest)
+[![CI and Release](https://github.com/MatthewJohnstonDev/decky-library-preview/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/MatthewJohnstonDev/decky-library-preview/actions/workflows/release.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+
 Press **R3** on a game in Steam Home or Library to open the inspector. Browse with the D-pad or switch Library tabs to compare games. Press **R3** again to return to the full grid.
 
 ## Inspector
@@ -48,3 +52,5 @@ Run Python backend unit tests:
 ```bash
 python -m unittest discover -s tests -v
 ```
+
+Contributions, bug reports, and feature requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
