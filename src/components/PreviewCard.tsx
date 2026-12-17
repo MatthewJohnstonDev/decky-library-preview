@@ -26,6 +26,7 @@ import { TrailerPlayer } from "./TrailerPlayer";
 
 interface PreviewCardProps {
   target: CardTarget;
+  storeAppId: number | null;
   viewport: ViewportSize;
   preview: GamePreviewData | null;
   localOverview: LocalAppOverview | null;
@@ -44,6 +45,7 @@ interface PreviewCardProps {
 
 export const PreviewCard: React.FC<PreviewCardProps> = ({
   target,
+  storeAppId,
   viewport,
   preview,
   localOverview,
@@ -66,12 +68,13 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   });
 
   const isLoading = preview === null || preview.status === "loading";
-  const isNonSteam =
-    preview?.status === "non_steam" || localOverview?.isNonSteam === true;
+  const isNonSteam = storeAppId === null;
 
   const media = mediaState(preview, settings, mediaCycleIndex, deferTrailer, offline);
   const localOnly = offline || preview?.offline;
+  // Keep the name used in the library when a matched shortcut shows another store page's details.
   const title =
+    (localOverview?.isNonSteam && localOverview.displayName) ||
     preview?.title || localOverview?.displayName || `Steam App ${target.appId}`;
 
   const posterSet = new Set<string>();
@@ -96,7 +99,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       addPoster(url);
     }
     if (!localOnly && cachedHeader === null) {
-      addPoster(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${target.appId}/header.jpg`);
+      addPoster(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${storeAppId}/header.jpg`);
     }
     addPoster(target.cardImageUrl);
   }

@@ -33,6 +33,10 @@ An **Offline** label appears when the browser reports no connection or a store c
 
 The cache defaults to 128 MB. Choose a limit between 32 and 512 MB, or use **Clear Offline Cache** to remove saved data. If the library exceeds the limit, older header images are removed first.
 
+## Heroic games
+
+If the Heroic Integration plugin is also installed, Heroic games that it has matched to a Steam release show that release's trailers, description and reviews. Steam achievements are left out because Heroic copies don't earn them. Unmatched games appear as non-Steam games.
+
 ## Compatibility
 
 Works with Decky Loader v3 and v4, on both older Steam clients and the React 19 client. The same ZIP covers all of them. Decky Loader supplies `@decky/ui` and React at runtime, so you don't need a separate build.

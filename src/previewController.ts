@@ -56,6 +56,7 @@ import {
   resolveSPWindow,
 } from "./utils/steamClient";
 import { getPreviewPage, isPreviewAllowedOnRoute } from "./utils/previewRoute";
+import { getHeroicStoreAppId } from "./utils/heroicBridge";
 import { getShortcutButtonCode } from "./utils/reviewHelpers";
 import { AsyncLruCache } from "./utils/memoryCache";
 import { getFocusNavController } from "@decky/ui";
@@ -73,6 +74,8 @@ const PORTAL_ROOT_ID = "decky-library-preview-root";
 export interface PreviewOverlayState {
   portalContainer: HTMLElement | null;
   activeTarget: CardTarget | null;
+  // The Steam release to show, which differs from activeTarget.appId for matched Heroic shortcuts.
+  activeStoreAppId: number | null;
   focusedPrompt: FocusedCardPrompt | null;
   sessionOpen: boolean;
   activePreview: GamePreviewData | null;
@@ -128,6 +131,7 @@ class PreviewController {
   private state: PreviewOverlayState = {
     portalContainer: null,
     activeTarget: null,
+    activeStoreAppId: null,
     focusedPrompt: null,
     sessionOpen: false,
     activePreview: null,
@@ -402,13 +406,13 @@ class PreviewController {
       if (resetMedia) this.clearTrailerTimer();
       this.setState({ settings: next, ...(resetMedia && { activeMediaCycleIndex: 0, deferTrailer: false }) });
       this.requestFocusSync?.();
-      const appId = this.state.activeTarget?.appId;
-      if (next.enabled && appId && this.state.activePreview?.status === "ok") {
+      const { activeTarget, activeStoreAppId } = this.state;
+      if (next.enabled && activeTarget && activeStoreAppId && this.state.activePreview?.status === "ok") {
         if (!previous.showCompatibilityBadges && next.showCompatibilityBadges) {
-          void this.loadExtra(appId, "protondb");
+          void this.loadExtra(activeStoreAppId, "protondb");
         }
         if (!previous.showAchievements && next.showAchievements && this.state.activeLocalOverview) {
-          void this.loadAchievementsForApp(appId);
+          void this.loadAchievementsForApp(activeTarget.appId);
         }
       }
       if (!next.enabled) {
@@ -481,6 +485,7 @@ class PreviewController {
     this.setState({
       portalContainer: null,
       activeTarget: null,
+      activeStoreAppId: null,
       focusedPrompt: null,
       sessionOpen: false,
       activePreview: null,
@@ -578,6 +583,7 @@ class PreviewController {
 
     this.setState({
       activeTarget: null,
+      activeStoreAppId: null,
       focusedPrompt: nextPrompt,
       sessionOpen: false,
       activePreview: null,
@@ -598,18 +604,18 @@ class PreviewController {
     this.achievementCache.clear();
   }
 
-  private fetchPreviewCached(appId: number): Promise<GamePreviewData> {
+  private fetchPreviewCached(storeAppId: number): Promise<GamePreviewData> {
     const generation = this.cacheGeneration;
-    return this.memoryCache.getOrFetch(appId, async () => {
-      const initial = await fetchGamePreview(appId, true, this.state.offline);
+    return this.memoryCache.getOrFetch(storeAppId, async () => {
+      const initial = await fetchGamePreview(storeAppId, true, this.state.offline);
       if (!initial.stale || this.state.offline || generation !== this.cacheGeneration) return initial;
-      if (this.state.activeTarget?.appId === appId) {
+      if (this.state.activeStoreAppId === storeAppId) {
         this.setState({ activePreview: initial });
-        void this.loadHeader(appId, true);
+        void this.loadHeader(storeAppId, true);
       }
       // Coalesce revalidation with the original request, including rapid A-B-A navigation.
       try {
-        const refreshed = await fetchGamePreview(appId, false);
+        const refreshed = await fetchGamePreview(storeAppId, false);
         return refreshed.status === "ok" || refreshed.status === "not_found" ? refreshed : initial;
       } catch {
         return initial;
@@ -617,26 +623,26 @@ class PreviewController {
     });
   }
 
-  private async loadHeader(appId: number, cacheOnly: boolean): Promise<void> {
+  private async loadHeader(storeAppId: number, cacheOnly: boolean): Promise<void> {
     const generation = this.cacheGeneration;
     const target = this.state.activeTarget;
-    const header = await fetchHeader(appId, cacheOnly).catch(() => null);
+    const header = await fetchHeader(storeAppId, cacheOnly).catch(() => null);
     if (this.state.activeTarget === target && generation === this.cacheGeneration &&
         (!cacheOnly || this.state.cachedHeader === undefined)) {
       this.setState({ cachedHeader: header });
     }
   }
 
-  private async loadExtra(appId: number, kind: PreviewExtraKind): Promise<void> {
+  private async loadExtra(storeAppId: number, kind: PreviewExtraKind): Promise<void> {
     if (this.state.offline) return;
     const generation = this.cacheGeneration;
     try {
       const patch = await this.extraCache.getOrFetch(
-        `${appId}:${kind}`, () => fetchPreviewExtra(appId, kind)
+        `${storeAppId}:${kind}`, () => fetchPreviewExtra(storeAppId, kind)
       );
       const current = this.state.activePreview;
-      if (generation === this.cacheGeneration && current?.appId === appId &&
-          this.state.activeTarget?.appId === appId && Object.keys(patch).length) {
+      if (generation === this.cacheGeneration && current?.appId === storeAppId &&
+          this.state.activeStoreAppId === storeAppId && Object.keys(patch).length) {
         this.setState({ activePreview: { ...current, ...patch } });
       }
     } catch {
@@ -672,13 +678,13 @@ class PreviewController {
     }
   }
 
-  private async loadHltbForApp(appId: number, gameName: string | null): Promise<void> {
+  private async loadHltbForApp(appId: number, storeAppId: number | null, gameName: string | null): Promise<void> {
     if (this.state.settings.hltbDisplay === "off" || !gameName) {
       return;
     }
     const generation = this.cacheGeneration;
     try {
-      const result = await this.fetchHltbCached(appId, gameName);
+      const result = await this.fetchHltbCached(storeAppId ?? appId, gameName);
       if (generation === this.cacheGeneration && this.state.activeTarget?.appId === appId) {
         this.setState({ activeHltb: result });
       }
@@ -691,10 +697,12 @@ class PreviewController {
     const { appId } = target;
     const generation = this.cacheGeneration;
     const overview = getLocalAppOverview(appId);
-    const isNonSteam = isNonSteamAppId(appId) || overview?.isNonSteam;
+    // Steam treats Heroic games as shortcuts, but Heroic Integration may know their Steam release.
+    const storeAppId = isNonSteamAppId(appId) ? getHeroicStoreAppId(appId)
+      : overview?.isNonSteam ? null : appId;
     const placeholder: GamePreviewData = {
-      appId,
-      status: isNonSteam ? "non_steam" : "loading",
+      appId: storeAppId ?? appId,
+      status: storeAppId === null ? "non_steam" : "loading",
       title: overview?.displayName || null,
       shortDescription: "",
       headerImage: null,
@@ -712,17 +720,18 @@ class PreviewController {
       screenshots: [],
       cached: false,
     };
-    const cached = isNonSteam ? undefined : this.memoryCache.get(appId);
+    const cached = storeAppId === null ? undefined : this.memoryCache.get(storeAppId);
     const withExtras = (preview: GamePreviewData) => ({
       ...preview,
-      ...(!preview.reviewsReady && this.extraCache.get(`${appId}:reviews`)),
-      ...(!preview.protondbReady && this.extraCache.get(`${appId}:protondb`)),
+      ...(!preview.reviewsReady && this.extraCache.get(`${storeAppId}:reviews`)),
+      ...(!preview.protondbReady && this.extraCache.get(`${storeAppId}:protondb`)),
     });
 
     const initial = cached ? withExtras(cached) : placeholder;
     this.clearTrailerTimer();
     this.setState({
       activeTarget: target,
+      activeStoreAppId: storeAppId,
       focusedPrompt: null,
       sessionOpen: true,
       activePreview: initial,
@@ -733,7 +742,7 @@ class PreviewController {
       activeTrailerMuted: preserveMute ? this.state.activeTrailerMuted : null,
       activeMediaCycleIndex: 0,
       deferTrailer: preserveMute && this.state.settings.playbackMode === "automatic" &&
-        !this.state.settings.reduceMotion && !this.state.offline && !isNonSteam,
+        !this.state.settings.reduceMotion && !this.state.offline && storeAppId !== null,
     });
     this.scheduleTrailer();
     diagnosticsStore.update({
@@ -742,34 +751,35 @@ class PreviewController {
       lastState: "showing",
     });
 
-    if (overview?.displayName) void this.loadHltbForApp(appId, overview.displayName);
-    if (isNonSteam) return;
+    if (overview?.displayName) void this.loadHltbForApp(appId, storeAppId, overview.displayName);
+    if (storeAppId === null) return;
+    // Achievements use the library ID, because Heroic copies do not earn the Steam ones.
     if (this.state.settings.showAchievements && overview) {
       void this.loadAchievementsForApp(appId);
     }
 
     try {
-      const result = cached ?? await this.fetchPreviewCached(appId);
+      const result = cached ?? await this.fetchPreviewCached(storeAppId);
       if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
       const preview = cached ? initial : withExtras(result);
       if (!cached) this.setState({ activePreview: preview });
       if (preview.title) {
         diagnosticsStore.update({ lastTitle: preview.title });
-        if (!overview?.displayName) void this.loadHltbForApp(appId, preview.title);
+        if (!overview?.displayName) void this.loadHltbForApp(appId, storeAppId, preview.title);
       }
       if (preview.status !== "ok") {
         this.setState({ cachedHeader: null });
         return;
       }
-      void this.loadHeader(appId, this.state.offline || !!preview.offline);
+      void this.loadHeader(storeAppId, this.state.offline || !!preview.offline);
       if (preview.stale || this.state.offline || preview.offline) return;
-      if (!preview.reviewsReady) void this.loadExtra(appId, "reviews");
+      if (!preview.reviewsReady) void this.loadExtra(storeAppId, "reviews");
       if (this.state.settings.showCompatibilityBadges && !preview.protondbReady) {
-        void this.loadExtra(appId, "protondb");
+        void this.loadExtra(storeAppId, "protondb");
       }
     } catch (err) {
       if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
-      diagnosticsStore.update({ lastError: `fetchGamePreview(${appId}): ${String(err)}` });
+      diagnosticsStore.update({ lastError: `fetchGamePreview(${storeAppId}): ${String(err)}` });
       this.setState({ activePreview: { ...placeholder, status: "error" }, cachedHeader: null });
     }
   }
