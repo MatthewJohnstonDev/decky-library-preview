@@ -117,7 +117,7 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
 };
 
 /**
- * Direct overlay component used by the fallback ReactDOM.render path inside #decky-library-preview-root.
+ * Direct overlay component used by the fallback React root inside #decky-library-preview-root.
  */
 export const PreviewOverlay: React.FC = () => {
   const state = useControllerState();
@@ -136,6 +136,7 @@ export const LibraryPreviewHost: React.FC = () => {
       hostMounted: true,
       renderMode: "global",
     });
+    previewController.releaseFallback();
     return () => {
       diagnosticsStore.update({
         hostMounted: false,

@@ -33,6 +33,12 @@ An **Offline** label appears when the browser reports no connection or a store c
 
 The cache defaults to 128 MB. Choose a limit between 32 and 512 MB, or use **Clear Offline Cache** to remove saved data. If the library exceeds the limit, older header images are removed first.
 
+## Compatibility
+
+Works with Decky Loader v3 and v4, on both older Steam clients and the React 19 client. The same ZIP covers all of them. Decky Loader supplies `@decky/ui` and React at runtime, so you don't need a separate build.
+
+`@decky/api` is held at 1.1.x on purpose. Version 1.2 requests an API that only Decky Loader v4 provides, and this plugin doesn't use it.
+
 ## Installation on Steam Deck
 
 1. Download **`decky-library-preview.zip`** directly from the [GitHub Releases](https://github.com/MatthewJohnstonDev/decky-library-preview/releases) page *(download the release asset `.zip`, not GitHub's auto-generated "Source code" zip)*.
