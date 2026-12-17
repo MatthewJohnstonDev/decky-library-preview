@@ -338,3 +338,178 @@ test("the preview follows Steam when it replaces the gamepad window and skips th
   assert.notEqual(state().portalContainer, stale);
   assert.equal(state().portalContainer.isConnected, true);
 });
+
+const HEROIC = 3012345678;
+const useBridge = (win, lookup = id => id === HEROIC ? 620 : null, version = 1) => {
+  win.__HEROIC_INTEGRATION__ = { version, getSteamAppIdForShortcut: lookup };
+};
+const storeGame = appId => ({ appId, status: "ok", title: "Game " + appId, trailer: { mp4Url: appId + ".mp4" } });
+
+test("a matched Heroic shortcut shows its Steam release without Steam achievements", async t => {
+  const { api, calls, card, counts, toggle, win } = await setup(t, {
+    hltbDisplay: "main", showAchievements: true, showCompatibilityBadges: true,
+  });
+  useBridge(win);
+  api.get_preview_details = storeGame;
+  api.get_header_art = () => "data:image/jpeg;base64,AA==";
+  api.get_preview_extra = (id, kind) => kind === "reviews"
+    ? { reviewPercent: 94, reviewsReady: true } : { protondbTier: "gold", protondbReady: true };
+  api.get_hltb_time = () => ({ status: "ok", mainHours: 8 });
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  assert.equal(state().activeTarget.appId, HEROIC);
+  assert.equal(state().activeStoreAppId, 620);
+  assert.equal(state().activeLocalOverview.appId, HEROIC);
+  assert.equal(state().activeLocalOverview.displayName, "Game " + HEROIC);
+  assert.equal(state().activePreview.status, "ok");
+  assert.equal(state().activePreview.trailer.mp4Url, "620.mp4");
+  assert.equal(state().activePreview.reviewPercent, 94);
+  assert.equal(state().activePreview.protondbTier, "gold");
+  assert.equal(state().cachedHeader, "data:image/jpeg;base64,AA==");
+  assert.equal(state().activeHltb.mainHours, 8);
+  const requests = calls.filter(c => /^get_(preview|header|hltb)/.test(c[0]));
+  assert.deepEqual(requests.map(c => c[0]).sort(),
+    ["get_header_art", "get_hltb_time", "get_preview_details", "get_preview_extra", "get_preview_extra"]);
+  assert.ok(requests.every(c => c[1] === 620));
+  assert.equal(counts.achievements, 0);
+  assert.equal(state().activeAchievements, null);
+  toggle();
+  assert.equal(state().activeStoreAppId, null);
+});
+
+test("turning on details for an open Heroic preview uses the right ID for each", async t => {
+  const { api, calls, card, counts, toggle, win } = await setup(t);
+  useBridge(win);
+  api.get_preview_details = storeGame;
+  api.get_preview_extra = (id, kind) => kind === "protondb" ? { protondbTier: "gold", protondbReady: true } : {};
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  await settingsStore.setPatch({ showCompatibilityBadges: true, showAchievements: true });
+  await flush();
+  assert.deepEqual(calls.filter(c => c.includes("protondb")), [["get_preview_extra", 620, "protondb"]]);
+  assert.equal(state().activePreview.protondbTier, "gold");
+  assert.equal(counts.achievements, 0);
+});
+
+test("stale details and their header appear for a Heroic game before revalidation", async t => {
+  const { api, card, toggle, win } = await setup(t);
+  useBridge(win);
+  const refresh = Promise.withResolvers();
+  api.get_preview_details = (appId, allowStale) => allowStale
+    ? { ...storeGame(appId), stale: true, title: "Old" } : refresh.promise;
+  api.get_header_art = () => "data:image/jpeg;base64,AA==";
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  assert.equal(state().activePreview.title, "Old");
+  assert.equal(state().cachedHeader, "data:image/jpeg;base64,AA==");
+  refresh.resolve({ ...storeGame(620), title: "Fresh" });
+  await flush();
+  assert.equal(state().activePreview.title, "Fresh");
+});
+
+test("shortcuts without a usable Heroic match stay non-Steam and make no store request", async t => {
+  const { api, calls, card, toggle, win } = await setup(t, { hltbDisplay: "main" });
+  api.get_hltb_time = () => ({ status: "not_found" });
+  card.appId = HEROIC;
+  const cases = {
+    "no bridge": () => {},
+    "no match": () => useBridge(win, () => null),
+    "other version": () => useBridge(win, () => 620, 2),
+    "missing lookup": () => { win.__HEROIC_INTEGRATION__ = { version: 1 }; },
+    "throwing lookup": () => useBridge(win, () => { throw new Error("broken"); }),
+    "throwing bridge": () => Object.defineProperty(win, "__HEROIC_INTEGRATION__", {
+      configurable: true, get() { throw new Error("broken"); },
+    }),
+  };
+  for (const id of [0, -1, 1.5, NaN, "620", 2147483648, HEROIC, undefined]) {
+    cases[`invalid ID ${String(id)} (${typeof id})`] = () => useBridge(win, () => id);
+  }
+  for (const [name, install] of Object.entries(cases)) {
+    delete win.__HEROIC_INTEGRATION__;
+    install();
+    toggle();
+    await flush();
+    assert.equal(state().sessionOpen, true, name);
+    assert.equal(state().activePreview.status, "non_steam", name);
+    assert.equal(state().activePreview.appId, HEROIC, name);
+    assert.equal(state().activeStoreAppId, null, name);
+    toggle();
+  }
+  assert.equal(calls.some(c => /^get_(preview|header)/.test(c[0])), false);
+  // HLTB still matches by name, as it does for any other shortcut.
+  assert.equal(calls.find(c => c[0] === "get_hltb_time")[1], HEROIC);
+});
+
+test("a Heroic match that becomes available later is used the next time a preview opens", async t => {
+  const { api, card, toggle, win } = await setup(t);
+  api.get_preview_details = storeGame;
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  assert.equal(state().activePreview.status, "non_steam");
+  toggle();
+  useBridge(win);
+  toggle();
+  await flush();
+  assert.equal(state().activePreview.trailer.mp4Url, "620.mp4");
+  // Reloading Heroic Integration replaces the bridge.
+  toggle();
+  useBridge(win, () => 730);
+  toggle();
+  await flush();
+  assert.equal(state().activePreview.trailer.mp4Url, "730.mp4");
+});
+
+test("switching between Heroic and Steam games keeps late results apart", async t => {
+  const { api, card, mutate, advance, toggle, win } = await setup(t, { showCompatibilityBadges: true, hltbDisplay: "main" });
+  useBridge(win);
+  const slow = { reviews: Promise.withResolvers(), hltb: Promise.withResolvers(), steam: Promise.withResolvers() };
+  api.get_preview_details = id => id === 43 ? slow.steam.promise : storeGame(id);
+  api.get_preview_extra = (id, kind) => id === 620 && kind === "reviews" ? slow.reviews.promise : {};
+  api.get_hltb_time = id => id === 620 ? slow.hltb.promise : { status: "ok", mainHours: 3 };
+  const show = async id => { card.appId = id; mutate(card); advance(180); await flush(); };
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  await show(42);
+  slow.reviews.resolve({ reviewPercent: 94, reviewsReady: true });
+  slow.hltb.resolve({ status: "ok", mainHours: 8 });
+  await flush();
+  assert.equal(state().activeStoreAppId, 42);
+  assert.equal(state().activePreview.appId, 42);
+  assert.equal(state().activePreview.reviewPercent, undefined);
+  assert.equal(state().activeHltb.mainHours, 3);
+
+  await show(43);
+  await show(HEROIC);
+  slow.steam.resolve(storeGame(43));
+  await flush();
+  assert.equal(state().activePreview.appId, 620);
+  assert.equal(state().activePreview.reviewPercent, 94);
+  assert.equal(state().activeHltb.mainHours, 8);
+});
+
+test("normal Steam games never consult the Heroic bridge", async t => {
+  const { api, calls, counts, toggle, win } = await setup(t, { showAchievements: true, showCompatibilityBadges: true });
+  useBridge(win, () => assert.fail("bridge used for a Steam game"));
+  toggle();
+  await flush();
+  const requests = () => calls.filter(c => /^get_(preview|header)/.test(c[0]));
+  assert.deepEqual(requests(), [
+    ["get_preview_details", 42, true, false], ["get_header_art", 42, false],
+    ["get_preview_extra", 42, "reviews"], ["get_preview_extra", 42, "protondb"],
+  ]);
+  assert.equal(counts.achievements, 1);
+  assert.equal(state().activeAchievements.total, 2);
+
+  // A normal ID that Steam itself reports as a shortcut stays non-Steam.
+  toggle();
+  globalThis.appStore.GetAppOverviewByAppID = id => ({ display_name: "Mod " + id, BIsModOrShortcut: () => true });
+  api.get_preview_details = () => assert.fail("store request for a mod");
+  toggle();
+  await flush();
+  assert.equal(state().activePreview.status, "non_steam");
+});

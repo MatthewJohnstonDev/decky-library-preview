@@ -61,6 +61,7 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
       <PreviewErrorBoundary>
         <PreviewCard
           target={state.activeTarget}
+          storeAppId={state.activeStoreAppId}
           viewport={state.viewport}
           preview={state.activePreview}
           localOverview={state.activeLocalOverview}
