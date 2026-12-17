@@ -67,6 +67,7 @@ const STICKY_SWITCH_DEBOUNCE_MS = 180;
 const TRAILER_SETTLE_MS = 220;
 const MEMORY_TTL_MS = 30 * 60 * 1000;
 const RETRY_MS = 2 * 60 * 1000;
+const WINDOW_CHECK_MS = 1000;
 const PORTAL_ROOT_ID = "decky-library-preview-root";
 
 export interface PreviewOverlayState {
@@ -427,13 +428,35 @@ class PreviewController {
       window.clearInterval(this.spPollTimerId);
       this.spPollTimerId = null;
     }
-    if (this.fallbackTimerId !== null) {
-      window.clearTimeout(this.fallbackTimerId);
-      this.fallbackTimerId = null;
-    }
     if (this.settingsUnsub) {
       this.settingsUnsub();
       this.settingsUnsub = null;
+    }
+    this.detachFromSPWindow();
+    diagnosticsStore.update({ renderMode: "none", lastState: "stopped" });
+  }
+
+  /** The global component can mount after the fallback did. Never render the overlay twice. */
+  releaseFallback(): void {
+    const unmount = this.fallbackUnmount;
+    this.fallbackUnmount = null;
+    if (!unmount) return;
+    // React warns when one root is unmounted while another is committing.
+    window.setTimeout(() => {
+      try {
+        unmount();
+      } catch {
+        // Ignore
+      }
+    }, 0);
+  }
+
+  private detachFromSPWindow(): void {
+    this.clearStickyTimers();
+    this.clearTestTimer();
+    if (this.fallbackTimerId !== null) {
+      window.clearTimeout(this.fallbackTimerId);
+      this.fallbackTimerId = null;
     }
     if (this.fallbackUnmount) {
       try {
@@ -444,7 +467,11 @@ class PreviewController {
       this.fallbackUnmount = null;
     }
     if (this.spCleanup) {
-      this.spCleanup();
+      try {
+        this.spCleanup();
+      } catch {
+        // Ignore a window that Steam has already destroyed
+      }
       this.spCleanup = null;
     }
 
@@ -465,8 +492,7 @@ class PreviewController {
     });
     diagnosticsStore.update({
       spConnected: false,
-      renderMode: "none",
-      lastState: "stopped",
+      renderMode: diagnosticsStore.getSnapshot().hostMounted ? "global" : "none",
     });
   }
 
@@ -486,30 +512,26 @@ class PreviewController {
     });
   }
 
+  /**
+   * Steam can replace its window during startup and whenever Big Picture is closed and
+   * reopened, so keep following it instead of attaching once.
+   */
   private beginSPAttachLoop(): void {
-    const tryAttach = () => {
-      if (!this.started) return true;
-      const resolved = resolveSPWindow();
-      if (resolved) {
-        this.attachToSPWindow(resolved);
-        return true;
+    const syncWindow = () => {
+      if (!this.started) return;
+      if (this.spWin) {
+        // Overlay windows can take focus temporarily, so keep a window that is still usable.
+        const root = this.state.portalContainer;
+        if (!this.spWin.closed && root?.isConnected && root.ownerDocument === this.spWin.document) return;
+        this.detachFromSPWindow();
       }
-      return false;
+      const resolved = resolveSPWindow();
+      if (resolved) this.attachToSPWindow(resolved);
+      else diagnosticsStore.update({ lastState: "waiting-for-sp-window" });
     };
 
-    if (tryAttach()) return;
-
-    diagnosticsStore.update({
-      spConnected: false,
-      lastState: "waiting-for-sp-window",
-    });
-
-    this.spPollTimerId = window.setInterval(() => {
-      if (tryAttach() && this.spPollTimerId !== null) {
-        window.clearInterval(this.spPollTimerId);
-        this.spPollTimerId = null;
-      }
-    }, 500);
+    syncWindow();
+    this.spPollTimerId = window.setInterval(syncWindow, WINDOW_CHECK_MS);
   }
 
   private clearTrailerTimer(): void {

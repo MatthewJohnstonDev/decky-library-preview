@@ -1,5 +1,4 @@
 import React from "react";
-import ReactDOM from "react-dom";
 import { definePlugin, routerHook } from "@decky/api";
 import { FaPlayCircle } from "react-icons/fa";
 import {
@@ -8,14 +7,12 @@ import {
 } from "./components/LibraryPreviewHost";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { previewController } from "./previewController";
+import { mountRoot } from "./utils/mountRoot";
 
 const GLOBAL_COMPONENT_NAME = "LibraryPreviewHost";
 
 function mountFallbackOverlay(container: HTMLElement): () => void {
-  ReactDOM.render(<PreviewOverlay />, container);
-  return () => {
-    ReactDOM.unmountComponentAtNode(container);
-  };
+  return mountRoot(<PreviewOverlay />, container);
 }
 
 export default definePlugin(() => {

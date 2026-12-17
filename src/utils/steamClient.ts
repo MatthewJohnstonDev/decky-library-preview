@@ -55,16 +55,20 @@ function getMainWindowInstance(): any {
   return null;
 }
 
+function getGamepadWindow(inst: any): Window | null {
+  // Newer clients also list the desktop window here. It never receives gamepad UI events.
+  if (inst?.IsDesktopUIWindow?.()) return null;
+  const win = inst?.BrowserWindow || inst?.m_BrowserWindow;
+  return win && !win.closed && win.document?.body ? win : null;
+}
+
 /**
  * Safely resolve the Steam Big Picture (SP) main window, returning null if it hasn't mounted yet.
  */
 export function resolveSPWindow(fallbackDoc?: Document | null): Window | null {
   try {
-    const mainWinInst = getMainWindowInstance();
-    const browserWin = mainWinInst?.BrowserWindow || mainWinInst?.m_BrowserWindow;
-    if (browserWin && browserWin.document && browserWin.document.body) {
-      return browserWin;
-    }
+    const browserWin = getGamepadWindow(getMainWindowInstance());
+    if (browserWin) return browserWin;
   } catch {
     // Fallback below
   }
@@ -74,8 +78,8 @@ export function resolveSPWindow(fallbackDoc?: Document | null): Window | null {
     const windows = windowStore?.SteamUIWindows;
     if (Array.isArray(windows)) {
       for (const winInst of windows) {
-        const bw = winInst?.BrowserWindow || winInst?.m_BrowserWindow;
-        if (bw?.document?.body && bw.document.title !== "SharedJSContext") {
+        const bw = getGamepadWindow(winInst);
+        if (bw && bw.document.title !== "SharedJSContext") {
           return bw;
         }
       }
@@ -86,7 +90,7 @@ export function resolveSPWindow(fallbackDoc?: Document | null): Window | null {
 
   try {
     const sp = findSP();
-    if (sp && sp.document && sp.document.body) {
+    if (sp && !sp.closed && sp.document?.body) {
       return sp;
     }
   } catch {
@@ -294,7 +298,17 @@ export function getCurrentPathname(spWin?: Window | null): string {
   return "";
 }
 
+/**
+ * Steam plays its startup and resume movies over an already focused library. The overlay is
+ * removed after it fades out. This hidden image is in it on every client generation.
+ */
+function isSteamMoviePlaying(doc: Document): boolean {
+  return Boolean(doc.querySelector?.('img[alt="Steam Spinner Preload"]'));
+}
+
 export function hasBlockingModalOrMenu(doc: Document): boolean {
+  if (isSteamMoviePlaying(doc)) return true;
+
   try {
     const mainWinInst = getMainWindowInstance();
     if (mainWinInst?.GetShowingGlobalModal?.()) {

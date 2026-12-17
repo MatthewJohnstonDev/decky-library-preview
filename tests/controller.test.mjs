@@ -31,6 +31,7 @@ const state = () => controller.getState();
 async function setup(t, settings = {}) {
   const events = {};
   const timers = new Map();
+  const intervals = new Map();
   const calls = [];
   const counts = { artwork: 0, overview: 0, rect: 0, chrome: 0, modal: 0, achievements: 0 };
   let raf, observer;
@@ -46,7 +47,7 @@ async function setup(t, settings = {}) {
   const card = { ...element(), appId: 42 };
   const doc = {
     activeElement: card, body: element(), head: element(), documentElement: element(),
-    createElement: element, getElementById: () => null,
+    createElement: () => ({ ...element(), ownerDocument: doc }), getElementById: () => null,
     querySelectorAll(q) {
       if (q.includes("Modal")) counts.modal++;
       if (q.includes("BasicFooter")) counts.chrome++;
@@ -62,7 +63,8 @@ async function setup(t, settings = {}) {
     cancelAnimationFrame() { raf = undefined; },
     setTimeout(fn, delay) { timers.set(delay, fn); return delay; },
     clearTimeout(id) { timers.delete(id); },
-    setInterval() { return 1; }, clearInterval() {},
+    setInterval(fn, delay) { intervals.set(delay, fn); return delay; },
+    clearInterval(id) { intervals.delete(id); },
   };
   globalThis.MutationObserver = class {
     constructor(fn) { this.fn = fn; }
@@ -91,7 +93,7 @@ async function setup(t, settings = {}) {
   t.after(() => {
     controller.stop();
     controller.clearMemoryCache();
-    for (const key of ["window", "MutationObserver", "appStore", "appDetailsStore", "rpc"]) {
+    for (const key of ["window", "MutationObserver", "appStore", "appDetailsStore", "rpc", "SteamUIStore"]) {
       delete globalThis[key];
     }
   });
@@ -106,6 +108,7 @@ async function setup(t, settings = {}) {
     api, counts, card, frame, calls, win, events, timers,
     mutate(target) { observer?.([{ type: "childList", target, addedNodes: [] }]); frame(); },
     toggle() { events.vgp_onbuttondown({ detail: { button: 16 }, preventDefault() {}, stopPropagation() {} }); },
+    tick(delay) { intervals.get(delay)(); },
     advance(delay) { const run = timers.get(delay); timers.delete(delay); run(); },
   };
 }
@@ -277,4 +280,61 @@ test("stale data appears before revalidation and manual open works without promp
   refresh.resolve({ appId: 42, status: "ok", title: "Fresh" });
   await flush();
   assert.equal(state().activePreview.title, "Fresh");
+});
+
+test("the prompt and R3 wait until Steam's startup movie has finished", async t => {
+  const { win, card, toggle, mutate } = await setup(t);
+  let playing = true;
+  win.document.querySelector = selector => playing && selector.includes("Steam Spinner Preload") ? {} : null;
+  mutate(card);
+  assert.equal(state().focusedPrompt, null);
+  // Steam also uses R3 to skip the movie.
+  toggle();
+  assert.equal(state().sessionOpen, false);
+
+  // Removing the movie overlay is an ordinary DOM change elsewhere in the page.
+  playing = false;
+  mutate(win.document.body);
+  assert.equal(state().focusedPrompt.appId, 42);
+  toggle();
+  assert.equal(state().sessionOpen, true);
+});
+
+test("the preview follows Steam when it replaces the gamepad window and skips the desktop window", async t => {
+  const { win, toggle, tick, frame } = await setup(t);
+  const show = instance => {
+    globalThis.SteamUIStore = { WindowStore: { SteamUIWindows: [instance] } };
+    tick(1000);
+  };
+  const clone = () => {
+    const doc = { ...win.document };
+    doc.createElement = () => ({ ...win.document.body, ownerDocument: doc });
+    return { ...win, document: doc, closed: false };
+  };
+  toggle();
+  await flush();
+  const first = state().portalContainer;
+
+  // A live window is kept even if another one, such as a game overlay, has focus.
+  show({ BrowserWindow: clone() });
+  assert.equal(state().portalContainer, first);
+  assert.equal(state().sessionOpen, true);
+
+  win.closed = true;
+  show({ BrowserWindow: clone(), IsDesktopUIWindow: () => true });
+  assert.equal(state().portalContainer, null);
+  assert.equal(state().sessionOpen, false);
+
+  const reopened = clone();
+  show({ BrowserWindow: reopened, IsMainGamepadUIWindow: () => true });
+  assert.equal(state().portalContainer.ownerDocument, reopened.document);
+  frame();
+  assert.equal(state().focusedPrompt.appId, 42);
+
+  // Steam can also rebuild the document inside the same window while starting up.
+  state().portalContainer.isConnected = false;
+  const stale = state().portalContainer;
+  tick(1000);
+  assert.notEqual(state().portalContainer, stale);
+  assert.equal(state().portalContainer.isConnected, true);
 });
