@@ -53,17 +53,16 @@ Works with Decky Loader v3 and v4, on both older Steam clients and the React 19 
 ## Development
 
 ```bash
-npm install --legacy-peer-deps
-npm run typecheck
-npm run test:frontend
-npm run build
-npm run package
-```
+# Install dependencies
+npm ci
 
-Run Python backend unit tests:
+# Typecheck, check Python, build, package, verify the ZIP and run all tests.
+# CI runs the same command; a change is not done until it passes.
+npm run check
 
-```bash
-python -m unittest discover -s tests -v
+# Install a test build on this Deck and restart Decky (asks for sudo).
+# Undo with: npx decky-kit rollback
+npm run deploy
 ```
 
 Contributions, bug reports, and feature requests are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
