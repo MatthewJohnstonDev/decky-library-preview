@@ -27,7 +27,7 @@ import {
   isNonSteamAppId,
   type FoundCardMatch,
 } from "./utils/appIdExtractor";
-import { clampSplitWidth } from "./utils/positioning";
+import { resolveSplitWidth } from "./utils/positioning";
 import {
   buildSplitActiveCss,
   classifySplitHostMode,
@@ -46,11 +46,13 @@ import {
 } from "./utils/splitHost";
 import {
   closeSideMenusSafe,
+  contextMenuLayer,
   fetchAppAchievements,
   getCurrentPathname,
   getFocusedGamepadElement,
   getLocalAppOverview,
   getLocalAppTitle,
+  getSteamOverlay,
   hasBlockingModalOrMenu,
   isSideMenuOpen,
   resolveSPWindow,
@@ -78,6 +80,8 @@ export interface PreviewOverlayState {
   activeStoreAppId: number | null;
   focusedPrompt: FocusedCardPrompt | null;
   sessionOpen: boolean;
+  // Steam's context menu is open over the inspector, which keeps its game until it closes.
+  menuOpen: boolean;
   activePreview: GamePreviewData | null;
   activeLocalOverview: LocalAppOverview | null;
   activeHltb: HltbData | null;
@@ -134,6 +138,7 @@ class PreviewController {
     activeStoreAppId: null,
     focusedPrompt: null,
     sessionOpen: false,
+    menuOpen: false,
     activePreview: null,
     activeLocalOverview: null,
     activeHltb: null,
@@ -159,8 +164,9 @@ class PreviewController {
     getTtlMs: (result) => result.stale ? RETRY_MS : MEMORY_TTL_MS,
   });
   private extraCache = new AsyncLruCache<string, PreviewExtra>({
-    maxEntries: MAX_MEMORY_CACHE * 2,
-    getTtlMs: (patch) => patch.reviewsReady || patch.protondbReady ? MEMORY_TTL_MS : RETRY_MS,
+    maxEntries: MAX_MEMORY_CACHE * 4,
+    getTtlMs: (patch) => patch.reviewsReady || patch.protondbReady || patch.recentReady || patch.deckReady
+      ? MEMORY_TTL_MS : RETRY_MS,
   });
   private hltbCache = new AsyncLruCache<string, HltbData>({
     maxEntries: MAX_MEMORY_CACHE,
@@ -219,8 +225,11 @@ class PreviewController {
       this.clearTrailerTimer();
       patch.deferTrailer = false;
       patch.cachedHeader = null;
+      patch.menuOpen = false;
     }
+    const menuChanged = "menuOpen" in patch && patch.menuOpen !== this.state.menuOpen;
     this.state = { ...this.state, ...patch };
+    if (menuChanged) this.syncMenuLayer();
     if (layoutChanged || "activeTarget" in patch || "focusedPrompt" in patch ||
         "viewport" in patch || "settings" in patch || "portalContainer" in patch) {
       this.syncSplitLayout();
@@ -231,6 +240,24 @@ class PreviewController {
       } catch (err) {
         diagnosticsStore.update({ lastError: String(err) });
       }
+    }
+  }
+
+  /**
+   * Steam draws the context menu and its dimmed backdrop below the preview's layer. Move the
+   * preview under them while the menu is open so it dims with the library.
+   */
+  private syncMenuLayer(): void {
+    const root = this.state.portalContainer;
+    if (!root?.style) return;
+    try {
+      if (this.state.menuOpen) {
+        root.style.setProperty("z-index", String(contextMenuLayer(root.ownerDocument)));
+      } else {
+        root.style.removeProperty("z-index");
+      }
+    } catch {
+      // Ignore a window that Steam has already destroyed
     }
   }
 
@@ -333,7 +360,7 @@ class PreviewController {
       return;
     }
 
-    const clampedWidth = clampSplitWidth(this.state.settings.splitWidth, vw);
+    const clampedWidth = resolveSplitWidth(this.state.settings, vw);
     const targetEl = this.state.activeTarget?.element ?? null;
     let nextHost: HTMLElement | null = null;
 
@@ -410,6 +437,10 @@ class PreviewController {
       if (next.enabled && activeTarget && activeStoreAppId && this.state.activePreview?.status === "ok") {
         if (!previous.showCompatibilityBadges && next.showCompatibilityBadges) {
           void this.loadExtra(activeStoreAppId, "protondb");
+          this.loadDeckNotes(activeStoreAppId);
+        }
+        if (!previous.showRecentReviews && next.showRecentReviews) {
+          void this.loadExtra(activeStoreAppId, "recent");
         }
         if (!previous.showAchievements && next.showAchievements && this.state.activeLocalOverview) {
           void this.loadAchievementsForApp(activeTarget.appId);
@@ -633,8 +664,16 @@ class PreviewController {
     }
   }
 
+  private loadDeckNotes(storeAppId: number): void {
+    const { activePreview, activeLocalOverview, settings } = this.state;
+    const category = activePreview?.deckCategory || activeLocalOverview?.deckCategory;
+    if (settings.showCompatibilityBadges && !activePreview?.deckReady && (category === 1 || category === 2)) {
+      void this.loadExtra(storeAppId, "deck");
+    }
+  }
+
   private async loadExtra(storeAppId: number, kind: PreviewExtraKind): Promise<void> {
-    if (this.state.offline) return;
+    if (this.state.offline || this.state.activePreview?.offline || this.state.activePreview?.stale) return;
     const generation = this.cacheGeneration;
     try {
       const patch = await this.extraCache.getOrFetch(
@@ -644,6 +683,8 @@ class PreviewController {
       if (generation === this.cacheGeneration && current?.appId === storeAppId &&
           this.state.activeStoreAppId === storeAppId && Object.keys(patch).length) {
         this.setState({ activePreview: { ...current, ...patch } });
+        // Store ratings supply the category when Steam has no local overview.
+        if (kind === "reviews") this.loadDeckNotes(storeAppId);
       }
     } catch {
       // Optional services must not interrupt playback.
@@ -723,6 +764,8 @@ class PreviewController {
     const cached = storeAppId === null ? undefined : this.memoryCache.get(storeAppId);
     const withExtras = (preview: GamePreviewData) => ({
       ...preview,
+      ...(!preview.recentReady && this.extraCache.get(`${storeAppId}:recent`)),
+      ...(!preview.deckReady && this.extraCache.get(`${storeAppId}:deck`)),
       ...(!preview.reviewsReady && this.extraCache.get(`${storeAppId}:reviews`)),
       ...(!preview.protondbReady && this.extraCache.get(`${storeAppId}:protondb`)),
     });
@@ -777,6 +820,10 @@ class PreviewController {
       if (this.state.settings.showCompatibilityBadges && !preview.protondbReady) {
         void this.loadExtra(storeAppId, "protondb");
       }
+      if (this.state.settings.showRecentReviews && !preview.recentReady) {
+        void this.loadExtra(storeAppId, "recent");
+      }
+      this.loadDeckNotes(storeAppId);
     } catch (err) {
       if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
       diagnosticsStore.update({ lastError: `fetchGamePreview(${storeAppId}): ${String(err)}` });
@@ -1004,13 +1051,25 @@ class PreviewController {
       // The shortcut resolves its own target, so hidden prompts require no polling.
       const track = sessionOpen || settings.showTriggerPrompt || diagnosticsStore.observing;
       observeChanges(routeAllowed && track);
-      if (!routeAllowed || sideMenu || !track || hasBlockingModalOrMenu(spDoc)) {
+      const overlay = routeAllowed && !sideMenu && track ? getSteamOverlay(spDoc) : null;
+      // Focus moves into Steam's context menu, so keep showing the same game until it closes.
+      if (overlay === "menu" && sessionOpen) {
+        this.clearStickyTimers();
+        this.scheduleTrailer();
+        if (!this.state.menuOpen) {
+          this.setState({ menuOpen: true });
+          diagnosticsStore.update({ lastState: "context-menu" });
+        }
+        return;
+      }
+      if (overlay !== "none") {
         this.currentFocusedMatch = null;
         if (this.candidateEl || activeTarget || focusedPrompt) {
           this.dismissPreview(!routeAllowed ? "blocked-route" : sideMenu ? "side-menu" : "idle");
         }
         return;
       }
+      if (this.state.menuOpen) this.setState({ menuOpen: false });
 
       const match = resolveFocusedMatch();
       const previous = this.currentFocusedMatch;
@@ -1069,16 +1128,21 @@ class PreviewController {
 
     let rafId: number | null = null;
     let layoutDirty = false;
+    const takeLayoutChange = () => {
+      // Steam restyles its header while a context menu is open. Measure once it closes.
+      if (!layoutDirty || this.state.menuOpen) return;
+      layoutDirty = false;
+      this.chromeMetrics = null;
+    };
     const syncFocusWithRaf = () => {
       if (!this.state.settings.enabled || rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        if (layoutDirty) {
-          layoutDirty = false;
-          this.chromeMetrics = null;
-        }
+        takeLayoutChange();
         scheduleMatch();
-        if (!this.chromeMetrics && (this.state.activeTarget || this.state.focusedPrompt)) {
+        takeLayoutChange();
+        if (!this.state.menuOpen && !this.chromeMetrics &&
+            (this.state.activeTarget || this.state.focusedPrompt)) {
           this.setState({}, true);
         }
       });
@@ -1145,9 +1209,10 @@ class PreviewController {
           Array.from(m.addedNodes).some((node) => (node as Element).matches?.(
             '.gpfocus, [role="dialog"], .ModalOverlayContent, .FullModalOverlay'
           ));
+        // While a context menu is open, any removal may be the menu closing.
         if (el === card || card?.contains(el) || card?.isConnected === false ||
             el.classList?.contains("gpfocus") || (el !== spDoc.body && el === spDoc.activeElement) ||
-            (m.type === "childList" && !card) || addedOverlay) {
+            (m.type === "childList" && (!card || this.state.menuOpen)) || addedOverlay) {
           focusChanged = true;
         }
         if (focusChanged && (layoutDirty || !chrome)) break;
@@ -1179,7 +1244,8 @@ class PreviewController {
     };
 
     const handleGamepadButtonDown = (evt: Event) => {
-      if (!this.state.settings.enabled || isSideMenuOpen()) {
+      // Steam's context menu handles its own buttons.
+      if (!this.state.settings.enabled || this.state.menuOpen || isSideMenuOpen()) {
         return;
       }
       const detail = (evt as CustomEvent<{ button?: number }>).detail;
@@ -1238,7 +1304,7 @@ class PreviewController {
     };
 
     const handleKeyDown = (evt: KeyboardEvent) => {
-      if (evt.key === "Escape" && this.state.activeTarget !== null) {
+      if (evt.key === "Escape" && this.state.activeTarget !== null && !this.state.menuOpen) {
         this.dismissPreview("dismissed-input", true);
         return;
       }

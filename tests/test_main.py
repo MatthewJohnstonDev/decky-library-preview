@@ -90,6 +90,10 @@ class TestParsingHelpers(unittest.TestCase):
                     "release_date": {"coming_soon": False, "date": "Feb 24, 2022"},
                     "metacritic": {"score": 94},
                     "developers": ["FromSoftware, Inc."],
+                    "publishers": ["Bandai Namco", "  "],
+                    "controller_support": "full",
+                    "categories": [{"id": 28}, {"id": 1}, None, {"id": "invalid"}],
+                    "dlc": [101, 102],
                     "movies": [
                         {
                             "name": "Overview",
@@ -116,6 +120,11 @@ class TestParsingHelpers(unittest.TestCase):
         self.assertEqual(parsed["title"], "ELDEN RING")
         self.assertEqual(parsed["shortDescription"], "Rise, Tarnished.")
         self.assertEqual(parsed["releaseYear"], "2022")
+        self.assertEqual(parsed["releaseDate"], "Feb 24, 2022")
+        self.assertEqual(parsed["publishers"], ["Bandai Namco"])
+        self.assertEqual(parsed["controllerSupport"], "full")
+        self.assertEqual(parsed["categories"], [28, 1])
+        self.assertEqual(parsed["dlcCount"], 2)
         self.assertEqual(parsed["metacriticScore"], 94)
         self.assertEqual(parsed["reviewScoreDesc"], "Very Positive")
         self.assertEqual(parsed["reviewPercent"], 92)
@@ -178,6 +187,84 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
     async def asyncTearDown(self) -> None:
         await self.plugin._unload()
         self.tmp.cleanup()
+
+    async def test_auto_width_preserves_existing_fixed_width_and_new_preferences(self):
+        self.assertTrue((await self.plugin.get_settings())["autoWidth"])
+        self.plugin.settings_file.write_text('{"settingsVersion":5,"splitWidth":520}')
+        self.plugin.settings = self.plugin._load_settings_from_disk()
+        self.assertFalse(self.plugin.settings["autoWidth"])
+        await self.plugin.save_settings({"autoWidth": True, "showFeatures": False,
+                                         "showPublisher": False, "showRecentReviews": False})
+        saved = self.plugin._load_settings_from_disk()
+        self.assertTrue(saved["autoWidth"])
+        self.assertEqual(saved["splitWidth"], 520)
+        for key in ("showPublisher", "showRecentReviews", "showFeatures"):
+            self.assertFalse(saved[key])
+
+    async def test_preload_caches_recent_reviews_and_deck_notes_independently(self):
+        note = "#SteamDeckVerified_TestResult_InterfaceTextIsNotLegible"
+
+        def fetch(url):
+            if "appdetails" in url:
+                return {"42": {"success": True, "data": {"name": "Sample"}}}
+            if "GetItems" in url:
+                return {"response": {"store_items": [
+                    {"appid": 42, "platforms": {"steam_deck_compat_category": 2}}
+                ]}}
+            if "appreviewhistogram/42" in url:
+                return {"success": 1, "results": {
+                    "rollups": [{"recommendations_up": 10, "recommendations_down": 20}],
+                    "recent": [{"recommendations_up": 2, "recommendations_down": 1},
+                               {"recommendations_up": 0, "recommendations_down": 0}],
+                }}
+            if "ajaxgetdeckappcompatibilityreport?nAppID=42" in url:
+                return {"success": 1, "results": {
+                    "appid": 42, "resolved_category": 2, "resolved_items": [
+                        {"display_type": 4, "loc_token": note},
+                        {"display_type": 3, "loc_token": note},
+                        {"display_type": 1, "loc_token": "#NotADeckToken"},
+                    ],
+                }}
+            if "protondb" in url:
+                return {"tier": "platinum"}
+            raise AssertionError(url)
+
+        self.plugin.settings["hltbDisplay"] = "off"
+        with (patch.object(self.plugin, "_fetch_json_sync", side_effect=fetch) as http,
+              patch.object(self.plugin, "_fetch_header_sync", return_value=("image/jpeg", b"art"))):
+            for _ in range(2):
+                self.assertTrue(await self.plugin.start_preload([42]))
+                await self.plugin._preload_task
+            self.assertEqual(http.call_count, 5)
+            self.assertEqual((await self.plugin.get_preview_extra(42, "recent"))["recentReviewTotal"], 3)
+            self.assertEqual((await self.plugin.get_preview_extra(42, "deck"))["deckNotes"], [{"type": 3, "token": note}])
+            self.plugin._db_conn.execute("UPDATE game_previews SET fetched_at = 0")
+            cached = await self.plugin.get_preview_details(42, cache_only=True)
+            self.assertTrue(cached["stale"])
+            self.assertEqual(cached["recentReviewPercent"], 66)
+            self.assertEqual(cached["deckNotes"], [{"type": 3, "token": note}])
+            self.assertEqual(cached["protondbTier"], "platinum")
+            self.assertEqual(http.call_count, 5)
+
+    async def test_disabled_or_unavailable_extras_do_not_poison_the_preview(self):
+        self.plugin._write_cache(42, {"appId": 42, "status": "ok", "title": "Saved"}, False)
+        self.plugin.settings.update(showRecentReviews=False, showCompatibilityBadges=False)
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=main.RateLimitError()) as fetch:
+            for kind in ("recent", "deck"):
+                self.assertEqual(await self.plugin.get_preview_extra(42, kind), {})
+            fetch.assert_not_called()
+            self.plugin.settings.update(showRecentReviews=True, showCompatibilityBadges=True)
+            for _ in range(2):
+                self.assertEqual(await self.plugin.get_preview_extra(42, "recent"), {})
+            fetch.assert_called_once()
+        with patch.object(self.plugin, "_fetch_json_sync", return_value={"success": 0}) as fetch:
+            self.assertEqual(await self.plugin.get_preview_extra(42, "deck"), {})
+            fetch.assert_called_once()
+        data = await self.plugin.get_preview_details(42, cache_only=True)
+        self.assertNotIn("recentReady", data)
+        self.assertNotIn("deckReady", data)
+        self.assertEqual(data["title"], "Saved")
+        self.assertIsNone(main.parse_recent_reviews({"success": 1, "results": {"recent": []}})["recentReviewPercent"])
 
     async def test_settings_persistence_and_clamping(self) -> None:
         defaults = await self.plugin.get_settings()

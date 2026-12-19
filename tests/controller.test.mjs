@@ -10,7 +10,7 @@ const hooks = registerHooks({
       "@decky/ui": `
         export const findSP = () => globalThis.window, getFocusNavController = () => null;
         export const Navigation = {}, Router = {}, footerClasses = {}, searchBarClasses = {},
-          gamepadLibraryClasses = {}, gamepadTabbedPageClasses = {};
+          gamepadLibraryClasses = {}, gamepadTabbedPageClasses = {}, gamepadContextMenuClasses = {};
       `,
     };
     if (mocks[specifier]) {
@@ -100,12 +100,12 @@ async function setup(t, settings = {}) {
   await settingsStore.init();
   await settingsStore.setPatch({
     enabled: true, playbackMode: "automatic", hltbDisplay: "off", showAchievements: false, showCompatibilityBadges: false,
-    showTriggerPrompt: true, ...settings,
+    showTriggerPrompt: true, showRecentReviews: true, ...settings,
   });
   controller.start();
   frame();
   return {
-    api, counts, card, frame, calls, win, events, timers,
+    api, counts, card, element, frame, calls, win, events, timers,
     mutate(target) { observer?.([{ type: "childList", target, addedNodes: [] }]); frame(); },
     toggle() { events.vgp_onbuttondown({ detail: { button: 16 }, preventDefault() {}, stopPropagation() {} }); },
     tick(delay) { intervals.get(delay)(); },
@@ -146,6 +146,10 @@ test("on-demand buttons only capture available actions and reset on a new card",
 
 test("offline browsing uses cache-only requests and refreshes the active card on reconnect", async t => {
   const { api, calls, events, win, toggle } = await setup(t, { hltbDisplay: "main" });
+  globalThis.appStore.GetAppOverviewByAppID = () => ({
+    rt_last_time_played: 1765612000, minutes_playtime_last_two_weeks: 90,
+    store_category: [9, 23, "bad"], rt_steam_release_date: 1424102400,
+  });
   win.navigator = { onLine: false };
   events.offline();
   api.get_preview_details = (appId, allowStale, cacheOnly) => ({
@@ -156,6 +160,10 @@ test("offline browsing uses cache-only requests and refreshes the active card on
   toggle();
   await flush();
   assert.equal(state().activePreview.title, "Cached");
+  assert.equal(state().activeLocalOverview.minutesPlayedTwoWeeks, 90);
+  assert.equal(state().activeLocalOverview.lastPlayedAt, 1765612000);
+  assert.equal(state().activeLocalOverview.releaseDate, 1424102400);
+  assert.deepEqual(state().activeLocalOverview.storeCategories, [9, 23]);
   assert.equal(state().cachedHeader, "data:image/jpeg;base64,AA==");
   assert.equal(calls.some(c => c[0] === "get_preview_extra"), false);
   for (const name of ["get_hltb_time", "get_header_art", "get_preview_details"]) {
@@ -300,6 +308,72 @@ test("the prompt and R3 wait until Steam's startup movie has finished", async t 
   assert.equal(state().sessionOpen, true);
 });
 
+test("Steam's context menu keeps the preview open beneath it until the menu closes", async t => {
+  const { win, events, card, element, toggle, frame } = await setup(t);
+  let menus = [], overlays = [];
+  win.document.querySelectorAll = q =>
+    q.includes("BasicUIContextMenu") ? menus : q.includes("ModalOverlayContent") ? overlays : [];
+  const press = button => {
+    let consumed = false;
+    events.vgp_onbuttondown({ detail: { button }, preventDefault() { consumed = true; }, stopPropagation() {} });
+    return consumed;
+  };
+  const focus = el => { win.document.activeElement = el; events.focusin({ target: el }); frame(); };
+  toggle();
+  await flush();
+  const layers = [];
+  state().portalContainer.style.setProperty = (key, value) => layers.push([key, value]);
+  state().portalContainer.style.removeProperty = key => layers.push([key, null]);
+
+  // Steam opens the menu inside its modal overlay, over a dimmed backdrop, and focuses it.
+  const menu = element();
+  const menuOverlay = { ...element(), contains: el => el === menu };
+  const backdrop = { ...element(), classList: { contains: name => name === "ModalOverlayBackground" } };
+  menus = [menu];
+  overlays = [menuOverlay, backdrop];
+  focus(element());
+  assert.equal(state().sessionOpen, true);
+  assert.equal(state().menuOpen, true);
+  assert.equal(state().activeTarget.appId, 42);
+  assert.deepEqual(layers, [["z-index", "1499"]]);
+
+  // The menu uses its own buttons, so the inspector's shortcuts and Escape do nothing.
+  assert.equal(press(16), false);
+  assert.equal(press(4), false);
+  events.keydown({ key: "Escape" });
+  assert.equal(state().sessionOpen, true);
+
+  // Closing the menu returns focus to the same game.
+  menus = [];
+  overlays = [];
+  focus(card);
+  assert.equal(state().menuOpen, false);
+  assert.equal(state().activeTarget.appId, 42);
+  assert.deepEqual(layers.at(-1), ["z-index", null]);
+  assert.equal(press(16), true);
+  assert.equal(state().sessionOpen, false);
+
+  // A menu still keeps a closed preview from opening behind it.
+  menus = [menu];
+  overlays = [menuOverlay, backdrop];
+  focus(element());
+  assert.equal(state().focusedPrompt, null);
+  toggle();
+  assert.equal(state().sessionOpen, false);
+
+  // A dialog, such as one chosen from the menu, closes the preview as before.
+  menus = [];
+  overlays = [];
+  focus(card);
+  toggle();
+  await flush();
+  assert.equal(state().sessionOpen, true);
+  overlays = [element()];
+  focus(element());
+  assert.equal(state().sessionOpen, false);
+  assert.equal(state().menuOpen, false);
+});
+
 test("the preview follows Steam when it replaces the gamepad window and skips the desktop window", async t => {
   const { win, toggle, tick, frame } = await setup(t);
   const show = instance => {
@@ -370,7 +444,9 @@ test("a matched Heroic shortcut shows its Steam release without Steam achievemen
   assert.equal(state().activeHltb.mainHours, 8);
   const requests = calls.filter(c => /^get_(preview|header|hltb)/.test(c[0]));
   assert.deepEqual(requests.map(c => c[0]).sort(),
-    ["get_header_art", "get_hltb_time", "get_preview_details", "get_preview_extra", "get_preview_extra"]);
+    ["get_header_art", "get_hltb_time", "get_preview_details", "get_preview_extra", "get_preview_extra", "get_preview_extra"]);
+  assert.deepEqual(requests.filter(c => c[0] === "get_preview_extra").map(c => c[2]).sort(),
+    ["protondb", "recent", "reviews"]);
   assert.ok(requests.every(c => c[1] === 620));
   assert.equal(counts.achievements, 0);
   assert.equal(state().activeAchievements, null);
@@ -501,6 +577,7 @@ test("normal Steam games never consult the Heroic bridge", async t => {
   assert.deepEqual(requests(), [
     ["get_preview_details", 42, true, false], ["get_header_art", 42, false],
     ["get_preview_extra", 42, "reviews"], ["get_preview_extra", 42, "protondb"],
+    ["get_preview_extra", 42, "recent"],
   ]);
   assert.equal(counts.achievements, 1);
   assert.equal(state().activeAchievements.total, 2);
@@ -512,4 +589,35 @@ test("normal Steam games never consult the Heroic bridge", async t => {
   toggle();
   await flush();
   assert.equal(state().activePreview.status, "non_steam");
+});
+
+test("optional Steam lookups respect settings, cached results and the current game's Deck category", async t => {
+  const { api, calls, toggle, card, mutate, advance } = await setup(t, { showRecentReviews: false });
+  const slow = Promise.withResolvers();
+  api.get_preview_extra = (id, kind) => {
+    if (kind === "reviews") return { reviewsReady: true, deckCategory: id === 44 ? 3 : 2 };
+    if (kind === "recent") return { recentReady: true, recentReviewPercent: 85 };
+    if (kind === "deck") return id === 42 ? slow.promise : { deckReady: true, deckNotes: [] };
+    return { protondbReady: true };
+  };
+  const lookups = kind => calls.filter(c => c[0] === "get_preview_extra" && c[2] === kind).map(c => c[1]);
+  toggle();
+  await flush();
+  assert.deepEqual(lookups("recent"), []);
+  assert.deepEqual(lookups("deck"), []);
+  await settingsStore.setPatch({ showRecentReviews: true, showCompatibilityBadges: true });
+  await flush();
+  assert.equal(state().activePreview.recentReviewPercent, 85);
+  for (const id of [43, 44, 43]) {
+    card.appId = id;
+    mutate(card);
+    advance(180);
+    await flush();
+  }
+  slow.resolve({ deckReady: true, deckNotes: [{ type: 3, token: "late" }] });
+  await flush();
+  assert.deepEqual(lookups("deck"), [42, 43]);
+  assert.deepEqual(lookups("recent"), [42, 43, 44]);
+  assert.deepEqual(state().activePreview.deckNotes, []);
+  assert.equal(state().activePreview.recentReviewPercent, 85);
 });

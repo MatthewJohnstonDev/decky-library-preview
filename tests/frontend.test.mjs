@@ -83,6 +83,11 @@ import {
   resolveSplitHostElement,
   resolveSteamChromeMetrics,
 } from "../src/utils/splitHostCore.ts";
+import {
+  findBlockingOverlay,
+  findOpenContextMenu,
+  layerBelow,
+} from "../src/utils/steamOverlay.ts";
 
 test("computeSplitInspectorPosition docks flush on the right edge and clamps width safely", () => {
   const viewport = { width: 1280, height: 800 };
@@ -859,4 +864,132 @@ test("adaptive trailer cap respects physical size and resolution limits", () => 
   assert.equal(trailerLevelCap(levels, 720, 0), 4);
   assert.equal(trailerLevelCap([{ height: 720 }], 360, 220), 0);
   assert.equal(trailerLevelCap([{ height: 0 }], 480, 200), 0);
+});
+
+// Steam's modal overlay, as the React 19 client builds it for a game's context menu.
+function steamOverlayTree() {
+  const doc = { defaultView: { getComputedStyle: el => el.style } };
+  const node = (parent, { classes = [], style = {}, rect = [1280, 800] } = {}) => ({
+    parentElement: parent,
+    ownerDocument: doc,
+    classList: { contains: name => classes.includes(name) },
+    style: { position: "static", zIndex: "auto", ...style },
+    getBoundingClientRect: () => ({ width: rect[0], height: rect[1] }),
+    contains(target) {
+      for (let cur = target; cur; cur = cur.parentElement) if (cur === this) return true;
+      return false;
+    },
+  });
+  doc.documentElement = node(null);
+  doc.body = node(doc.documentElement);
+  const app = node(doc.body);
+  const full = node(app, { classes: ["FullModalOverlay"], style: { position: "fixed", zIndex: "1500" } });
+  const backdrop = node(full, { classes: ["ModalOverlayContent", "ModalOverlayBackground"],
+    style: { position: "fixed", zIndex: "7" } });
+  const dialog = node(full, { style: { position: "fixed" } });
+  const content = node(dialog, { classes: ["ModalOverlayContent", "active"], style: { position: "fixed", zIndex: "10" } });
+  const menu = node(content, { classes: ["BasicUIContextMenu"], style: { position: "absolute" } });
+  return { doc, node, app, full, backdrop, content, menu };
+}
+
+test("Steam's context menu is told apart from the dialogs that should close the preview", () => {
+  const { doc, node, app, full, backdrop, content, menu } = steamOverlayTree();
+  const hiddenMenu = node(app, { rect: [0, 0] });
+  const queries = [];
+  doc.querySelectorAll = selector => (queries.push(selector), [hiddenMenu, menu]);
+  assert.equal(findOpenContextMenu(doc, ["Hashed_Menu"]), menu);
+  assert.equal(queries[0], ".BasicUIContextMenu, .Hashed_Menu");
+  doc.querySelectorAll = () => [hiddenMenu];
+  assert.equal(findOpenContextMenu(doc), null);
+  doc.querySelectorAll = selector => {
+    if (selector !== ".BasicUIContextMenu") throw new SyntaxError("invalid selector");
+    return [menu];
+  };
+  assert.equal(findOpenContextMenu(doc, ["-5bad"]), menu);
+
+  const hiddenOverlay = node(app, { classes: ["FullModalOverlay"], rect: [0, 0] });
+  const overlays = [hiddenOverlay, full, backdrop, content];
+  doc.querySelectorAll = () => overlays;
+  assert.equal(findBlockingOverlay(doc, menu), null);
+  // Without a menu, the same overlay is a dialog.
+  assert.equal(findBlockingOverlay(doc, null), full);
+  // A dialog left open under the menu still counts.
+  const dialogBelow = node(full, { classes: ["ModalOverlayContent", "inactive"] });
+  overlays.push(dialogBelow);
+  assert.equal(findBlockingOverlay(doc, menu), dialogBelow);
+});
+
+test("the preview goes just under the layer that paints Steam's context menu", () => {
+  const { app, full, menu } = steamOverlayTree();
+  assert.equal(layerBelow(menu), 1499);
+  // An outer stacking context decides the layer for everything inside it.
+  app.style = { position: "relative", zIndex: "3000" };
+  assert.equal(layerBelow(menu), 2999);
+  app.style = { position: "static", zIndex: "auto", transform: "translateZ(0)" };
+  assert.equal(layerBelow(menu), 1499);
+  app.style = { position: "static", zIndex: "auto" };
+  full.style = { position: "fixed", zIndex: "1" };
+  assert.equal(layerBelow(menu), 0);
+  assert.equal(layerBelow(null), 1499);
+  menu.ownerDocument = { defaultView: { getComputedStyle() { throw new Error("detached"); } } };
+  assert.equal(layerBelow(menu), 1499);
+});
+
+import { inspectorScale, resolveSplitWidth } from "../src/utils/positioning.ts";
+import { activityLabel, deckReasons, detailCapacity, gameFeatures, releaseLabel } from "../src/utils/gameDetails.ts";
+
+test("Auto width follows screen size and scales type without changing fixed widths", () => {
+  for (const [width, expected] of [[800, 280], [1280, 384], [1920, 576], [3840, 760]]) {
+    const pos = computeSplitInspectorPosition({ width, height: 1080 }, DEFAULT_SETTINGS);
+    assert.equal(resolveSplitWidth(DEFAULT_SETTINGS, width), expected);
+    assert.equal(pos.width, expected);
+    assert.equal(pos.left + pos.width, width);
+  }
+  assert.equal(resolveSplitWidth({ autoWidth: false, splitWidth: 520 }, 1920), 520);
+  assert.equal(inspectorScale(280), 1);
+  assert.equal(inspectorScale(380), 1);
+  assert.equal(inspectorScale(570), 1.5);
+  assert.equal(inspectorScale(560, 600), 1);
+  assert.equal(inspectorScale(900), 2);
+});
+
+test("optional rows leave three lines for the description and use available space when hidden", () => {
+  for (const scale of [1, 1.5, 2]) {
+    assert.equal(detailCapacity(50 * scale, scale, true), 0);
+    assert.equal(detailCapacity(107 * scale, scale, true), 1);
+    assert.equal(detailCapacity(108 * scale, scale, true), 2);
+    assert.equal(detailCapacity(112 * scale, scale, false), 5);
+  }
+});
+
+test("local play history handles midnight, missing timestamps, unplayed games and two-week totals", () => {
+  const now = new Date(2026, 2, 30, 0, 10);
+  const lastPlayedAt = new Date(2026, 2, 27, 23, 50).getTime() / 1000;
+  assert.equal(activityLabel({ lastPlayedAt, minutesPlayedTwoWeeks: 90 }, now), "Last played 3 days ago · 1.5h in past 2 weeks");
+  assert.equal(activityLabel({ lastPlayedAt: now / 1000 - 900, minutesPlayedTwoWeeks: 8 }, now), "Last played yesterday · 8m in past 2 weeks");
+  assert.equal(activityLabel({ lastPlayedAt: now / 1000 }, now), "Last played today");
+  assert.equal(activityLabel({ lastPlayedAt: 0, minutesPlayedTwoWeeks: 0 }, now), "");
+  assert.equal(activityLabel({ lastPlayedAt: 4294967295 }, now), "");
+});
+
+test("features and dates fall back to Steam when a cached preview lacks new fields", () => {
+  const local = { storeCategories: [1, 9, 18, 23, 44], releaseDate: 1456444800 };
+  assert.deepEqual(gameFeatures({}, local), { controller: "partial", multiplayer: true, coOp: true,
+    cloud: true, remote: true, dlc: 0 });
+  assert.equal(gameFeatures({ categories: [28] }, local).controller, "full");
+  assert.equal(gameFeatures({ controllerSupport: "partial", dlcCount: 3 }, null).dlc, 3);
+  assert.equal(releaseLabel({ releaseDate: "26 Feb, 2016" }, local), "26 Feb, 2016");
+  assert.match(releaseLabel({}, local), /2016/);
+  assert.equal(releaseLabel({ releaseYear: "2015" }, null), "2015");
+  assert.equal(releaseLabel({ releaseYear: "Coming Soon" }, local), "Coming Soon");
+});
+
+test("Deck notes prioritize blockers and use Steam's localizer for unfamiliar results", t => {
+  const note = (type, name) => ({ type, token: "#SteamDeckVerified_TestResult_" + name });
+  const notes = [note(1, "NewResult"), note(3, "InterfaceTextIsNotLegible"),
+    note(2, "UnsupportedAntiCheatConfiguration"), note(3, "InterfaceTextIsNotLegible"), note(4, "Passed")];
+  assert.deepEqual(deckReasons(notes), ["Unsupported anti-cheat", "Small text"]);
+  globalThis.LocalizationManager = { LocalizeString: token => token.endsWith("NewResult") ? "New note" : token };
+  t.after(() => { delete globalThis.LocalizationManager; });
+  assert.deepEqual(deckReasons(notes), ["Unsupported anti-cheat", "Small text", "New note"]);
 });

@@ -56,12 +56,16 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "showOnHome": True,
     "showOnLibrary": True,
     "splitWidth": 380,
+    "autoWidth": True,
     "showDescription": True,
     "showGenres": False,
     "showAchievements": True,
     "showMetacritic": True,
     "showCompatibilityBadges": True,
     "showLibraryStatus": True,
+    "showRecentReviews": True,
+    "showFeatures": True,
+    "showPublisher": True,
     "showControlHints": True,
     "maxResolution": 480,
     "hltbDisplay": "main",
@@ -313,6 +317,13 @@ def parse_steam_responses(
         str(d) for d in (data.get("developers") or []) if d
     ][:2]
 
+    release = data.get("release_date")
+    release_date = str(release.get("date") or "").strip() if isinstance(release, dict) else ""
+    publishers = data.get("publishers")
+    categories = data.get("categories")
+    controller = data.get("controller_support")
+    dlc = data.get("dlc")
+
     screenshots: List[str] = []
     for shot in (data.get("screenshots") or [])[:6]:
         if isinstance(shot, dict):
@@ -331,7 +342,14 @@ def parse_steam_responses(
         "headerImage": data.get("header_image")
         or f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg",
         "genres": genres,
-        "releaseYear": extract_release_year(data.get("release_date")),
+        "releaseYear": extract_release_year(release),
+        "releaseDate": release_date or None,
+        "publishers": [p.strip() for p in publishers if isinstance(p, str) and p.strip()]
+        if isinstance(publishers, list) else [],
+        "categories": [c["id"] for c in categories if isinstance(c, dict) and type(c.get("id")) is int]
+        if isinstance(categories, list) else [],
+        "controllerSupport": controller if controller in ("full", "partial") else None,
+        "dlcCount": len(dlc) if isinstance(dlc, list) else 0,
         "metacriticScore": metacritic_score,
         "developers": developers,
         **ratings,
@@ -411,6 +429,49 @@ def parse_store_ratings(
     }
 
 
+EXTRA_FIELDS = {
+    "reviews": ("reviewScoreDesc", "reviewPercent", "totalReviews", "deckCategory"),
+    "protondb": ("protondbTier",),
+    "recent": ("recentReviewPercent", "recentReviewTotal"),
+    "deck": ("deckNotes",),
+}
+
+
+def parse_recent_reviews(payload: Dict[str, Any]) -> Dict[str, Any]:
+    # Steam supplies a separate daily series for the last 30 days. The longer
+    # history contains overlapping monthly totals and must not be counted.
+    results = payload.get("results")
+    days = results.get("recent") if isinstance(results, dict) else None
+    if payload.get("success") != 1 or not isinstance(days, list):
+        raise ValueError("Missing recent review history")
+    positive = negative = 0
+    for day in days:
+        up, down = day["recommendations_up"], day["recommendations_down"]
+        if type(up) is not int or type(down) is not int or min(up, down) < 0:
+            raise ValueError("Invalid review counts")
+        positive += up
+        negative += down
+    total = positive + negative
+    return {"recentReviewPercent": positive * 100 // total if total else None,
+            "recentReviewTotal": total}
+
+
+def parse_deck_notes(app_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
+    results = payload.get("results")
+    if (payload.get("success") != 1 or not isinstance(results, dict)
+            or results.get("appid") != app_id or not isinstance(results.get("resolved_items"), list)):
+        raise ValueError("Missing Deck report")
+    notes = []
+    if results.get("resolved_category") in (1, 2):
+        for item in results["resolved_items"]:
+            if not isinstance(item, dict) or item.get("display_type") not in (1, 2, 3):
+                continue
+            token = item.get("loc_token")
+            if isinstance(token, str) and re.fullmatch(r"#SteamDeckVerified_TestResult_\w+", token):
+                notes.append({"type": item["display_type"], "token": token})
+    return {"deckNotes": notes}
+
+
 def _build_ssl_context() -> ssl.SSLContext:
     """Create an SSL context, falling back to certifi if available."""
     try:
@@ -459,6 +520,7 @@ class Plugin:
         self._hltb_token: Optional[Tuple[str, Optional[str], Optional[Any], float]] = None
         self._rate_limit_until: float = 0.0
         self._reviews_rate_limit_until: float = 0.0
+        self._extra_cooldowns: Dict[str, float] = {}
         self._cache_generation: int = 0
         self._ssl_ctx: Optional[ssl.SSLContext] = None
 
@@ -581,6 +643,9 @@ class Plugin:
                         if key in raw:
                             merged[key] = raw[key]
 
+                    # A saved width predating Auto is an explicit fixed width.
+                    if "splitWidth" in raw and "autoWidth" not in raw:
+                        merged["autoWidth"] = False
                     _media_settings(raw, merged)
                     if raw_version < SETTINGS_SCHEMA_VERSION:
                         # One-time v3 -> v4 upgrade: slim down default split panel width from 460px to 380px
@@ -641,6 +706,9 @@ class Plugin:
             merged["showOnHome"] = bool(new_settings["showOnHome"])
         if "showOnLibrary" in new_settings:
             merged["showOnLibrary"] = bool(new_settings["showOnLibrary"])
+        for key in ("autoWidth", "showRecentReviews", "showFeatures", "showPublisher"):
+            if key in new_settings:
+                merged[key] = bool(new_settings[key])
         if "splitWidth" in new_settings:
             merged["splitWidth"] = max(280, min(560, int(new_settings["splitWidth"])))
         if "showDescription" in new_settings:
@@ -798,6 +866,8 @@ class Plugin:
 
     async def _resolve_extra(self, app_id: int, kind: str, generation: int) -> Dict[str, Any]:
         try:
+            if time.time() < self._extra_cooldowns.get(kind, 0):
+                return {}
             if kind == "reviews":
                 if time.time() < self._reviews_rate_limit_until:
                     return {}
@@ -806,12 +876,20 @@ class Plugin:
                 if not patch["totalReviews"]:
                     # Keep the recommendations count from appdetails.
                     del patch["totalReviews"]
+            elif kind == "recent":
+                url = f"https://store.steampowered.com/appreviewhistogram/{app_id}?l=english"
+                patch = parse_recent_reviews(await asyncio.to_thread(self._fetch_json_sync, url))
+            elif kind == "deck":
+                url = f"https://store.steampowered.com/saleaction/ajaxgetdeckappcompatibilityreport?nAppID={app_id}&l=english"
+                patch = parse_deck_notes(app_id, await asyncio.to_thread(self._fetch_json_sync, url))
             else:
                 raw = await asyncio.to_thread(self._fetch_protondb_sync, app_id)
                 patch = {"protondbTier": parse_protondb_tier(raw)}
         except RateLimitError:
             if kind == "reviews":
                 self._reviews_rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
+            else:
+                self._extra_cooldowns[kind] = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
             return {}
         except Exception as exc:
             decky.logger.info(f"{kind} unavailable for app {app_id}: {exc}")
@@ -853,18 +931,17 @@ class Plugin:
     async def get_preview_extra(self, app_id: int, kind: str) -> Dict[str, Any]:
         if not isinstance(app_id, int) or not 0 < app_id < 2147483648:
             return {}
-        if kind not in ("reviews", "protondb"):
+        if kind not in EXTRA_FIELDS:
             return {}
-        if kind == "protondb" and not self.settings["showCompatibilityBadges"]:
+        if kind == "recent" and not self.settings["showRecentReviews"]:
+            return {}
+        if kind in ("protondb", "deck") and not self.settings["showCompatibilityBadges"]:
             return {}
         cached, fresh = self._read_cache(app_id)
         if not fresh or not cached or cached.get("status") != "ok":
             return {}
         if cached.get(kind + "Ready"):
-            keys = (
-                ("reviewScoreDesc", "reviewPercent", "totalReviews", "deckCategory")
-                if kind == "reviews" else ("protondbTier",)
-            )
+            keys = EXTRA_FIELDS[kind]
             return {kind + "Ready": True, **{k: cached.get(k) for k in keys}}
 
         return await self._shared_request(
@@ -1440,6 +1517,10 @@ class Plugin:
                 if data.get("status") != "ok":
                     progress["failed"] += 1
                 else:
+                    lookups = [self.get_preview_extra(app_id, "recent")]
+                    if data.get("deckCategory") in (1, 2):
+                        lookups.append(self.get_preview_extra(app_id, "deck"))
+                    await asyncio.gather(*lookups)
                     header = await self.get_header_art(app_id)
                     if not header:
                         progress["failed"] += 1

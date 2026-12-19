@@ -1,5 +1,5 @@
-import React from "react";
-import { FaTrophy } from "react-icons/fa";
+import React, { useLayoutEffect, useRef, useState } from "react";
+import { FaCloud, FaGamepad, FaHandshake, FaTrophy, FaUsers, FaTv } from "react-icons/fa";
 import type {
   AchievementProgress,
   CardTarget,
@@ -10,7 +10,8 @@ import type {
   ViewportSize,
 } from "../types";
 import { mediaState } from "../utils/media";
-import { computeSplitInspectorPosition } from "../utils/positioning";
+import { activityLabel, deckReasons, detailCapacity, gameFeatures, releaseLabel } from "../utils/gameDetails";
+import { computeSplitInspectorPosition, inspectorScale } from "../utils/positioning";
 import {
   formatHltbDisplay,
   formatLibraryStatusLabel,
@@ -40,6 +41,7 @@ interface PreviewCardProps {
   chromeHeaderHeight?: number;
   chromeFooterHeight?: number;
   footerHintsSlot?: FooterHintsSlot | null;
+  menuOpen?: boolean;
   settings: PluginSettings;
 }
 
@@ -59,13 +61,31 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   chromeHeaderHeight,
   chromeFooterHeight,
   footerHintsSlot,
+  menuOpen = false,
   settings,
 }) => {
   const pos = computeSplitInspectorPosition(viewport, {
     splitWidth: settings.splitWidth,
+    autoWidth: settings.autoWidth,
     topSafeMargin: chromeHeaderHeight,
     bottomSafeMargin: chromeFooterHeight,
   });
+
+  const scale = inspectorScale(pos.width, pos.height);
+  const density = pos.height < 540 ? " dlp-compact" : pos.height < pos.width * 1.4 ? " dlp-wide" : "";
+  const detailsRef = useRef<HTMLDivElement>(null);
+  const [detailsHeight, setDetailsHeight] = useState(0);
+  useLayoutEffect(() => {
+    const el = detailsRef.current;
+    if (!el) return;
+    const measure = () => setDetailsHeight(el.clientHeight);
+    measure();
+    const Observer = el.ownerDocument.defaultView?.ResizeObserver;
+    if (!Observer) return;
+    const observer = new Observer(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [pos.width, pos.height, target.appId]);
 
   const isLoading = preview === null || preview.status === "loading";
   const isNonSteam = storeAppId === null;
@@ -204,12 +224,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     );
   }
 
-  const developerSubtitle =
-    preview?.developers?.length || preview?.releaseYear
-      ? [preview?.developers?.[0], preview?.releaseYear]
-          .filter(Boolean)
-          .join(" · ")
-      : null;
+  const developer = preview?.developers?.[0];
+  const release = releaseLabel(preview, localOverview);
+  const publisher = settings.showPublisher && preview?.publishers?.join(", ");
+  const activity = settings.showLibraryStatus && activityLabel(localOverview);
+  const features = gameFeatures(preview, localOverview);
+  const reasons = deckBadge && (effectiveDeckCategory === 1 || effectiveDeckCategory === 2)
+    ? deckReasons(preview?.deckNotes) : [];
+  const recent = settings.showRecentReviews && !isNonSteam ? preview?.recentReviewPercent : null;
 
   const renderHintsInFooterBar = Boolean(
     settings.showControlHints && footerHintsSlot
@@ -226,9 +248,48 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     settings.showControlHints && !renderHintsInFooterBar
   );
 
+  const capacity = detailCapacity(detailsHeight, scale, settings.showDescription && Boolean(descriptionText || isLoading));
+  const rows: React.ReactElement[] = [];
+  const addReason = (reason: string, index: number) => rows.push(
+    <div className="dlp-detail dlp-deck-note" key={reason}>
+      {index === 0 ? <strong>{deckBadge?.label} · </strong> : "• "}{reason}
+    </div>
+  );
+
+  // Keep the highest priority rows that fit. CSS groups the selected
+  // review scores and Deck notes even when their priorities differ.
+  if (reasons.length) addReason(reasons[0], 0);
+  if (activity) rows.push(<div className="dlp-detail" key="activity">{activity}</div>);
+  if (settings.showFeatures && Object.values(features).some(Boolean)) {
+    rows.push(
+      <div className="dlp-detail dlp-features" key="features">
+        {features.controller && (
+          <span><FaGamepad aria-label="Controller support" /> {features.controller === "full" ? "Full" : "Partial"}</span>
+        )}
+        {features.multiplayer && <FaUsers aria-label="Multiplayer" title="Multiplayer" />}
+        {features.coOp && <span><FaHandshake aria-hidden="true" /> Co-op</span>}
+        {features.cloud && <FaCloud aria-label="Steam Cloud" title="Steam Cloud" />}
+        {features.remote && <FaTv aria-label="Remote Play Together" title="Remote Play Together" />}
+        {features.dlc > 0 && <span>{features.dlc} DLC</span>}
+      </div>
+    );
+  }
+  const showRecent = recent != null && rows.length < capacity;
+  if (showRecent) {
+    rows.push(
+      <div key="recent" className="dlp-detail dlp-recent">
+        Last 30 days <strong className={`dlp-review-${getReviewSentiment(recent, null)}`}>{recent}% positive</strong>
+        <span className="dlp-review-count">({formatReviewCount(preview?.recentReviewTotal ?? 0)})</span>
+      </div>
+    );
+  }
+  for (let i = 1; i < reasons.length; i++) addReason(reasons[i], i);
+  if (publisher) rows.push(<div className="dlp-detail dlp-publisher" key="publisher">Published by {publisher}</div>);
+
   return (
     <>
-      {renderHintsInFooterBar && footerHintsSlot && hasFooterBarHints && (
+      {/* Steam's footer lists the context menu's own buttons while it is open. */}
+      {renderHintsInFooterBar && footerHintsSlot && hasFooterBarHints && !menuOpen && (
         <div
           className={`dlp-footer-bar-hints${settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
           aria-hidden="true"
@@ -263,13 +324,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       )}
 
       <div
-        className={`dlp-card dlp-card-split${settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
+        className={`dlp-card dlp-card-split${density}${settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
         style={{
           left: `${pos.left}px`,
           top: `${pos.top}px`,
           width: `${pos.width}px`,
           height: `${pos.height}px`,
-        }}
+          "--dlp-scale": scale,
+        } as React.CSSProperties}
       >
         <TrailerPlayer
           trailer={media.trailer}
@@ -297,17 +359,12 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
               )}
             </div>
 
-            {developerSubtitle && (
-              <div className="dlp-subtitle">{developerSubtitle}</div>
-            )}
-
-            {statItems.length > 0 ? (
-              <div className="dlp-stat-strip">
-                {statItems}
+            {(developer || release) && (
+              <div className="dlp-subtitle">
+                {developer && <span>{developer}</span>}
+                {release && <span>{developer && " · "}{release}</span>}
               </div>
-            ) : isLoading ? (
-              <div className="dlp-shimmer" style={{ width: "62%" }} />
-            ) : null}
+            )}
 
             {(hltbLabel || libraryStatusLabel) && (
               <div className="dlp-stat-strip dlp-play-stats">
@@ -328,23 +385,35 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                 </div>
               )}
 
-            {settings.showDescription &&
-              (isLoading ? (
-                <div
-                  style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-                >
-                  <div className="dlp-shimmer" style={{ width: "96%" }} />
-                  <div className="dlp-shimmer" style={{ width: "84%" }} />
-                  <div className="dlp-shimmer" style={{ width: "72%" }} />
-                </div>
-              ) : descriptionText ? (
-                <AutoScrollDescription
-                  text={descriptionText}
-                  resetKey={`${target.appId}-${settings.splitWidth}`}
-                  active={settings.descriptionSpeed > 0 && !settings.reduceMotion}
-                  speed={settings.descriptionSpeed}
-                />
-              ) : null)}
+            {statItems.length > 0 ? (
+              <div className="dlp-stat-strip">
+                {showRecent && effectiveReviewDesc && <span className="dlp-review-period">All time</span>}
+                {statItems}
+              </div>
+            ) : isLoading ? (
+              <div className="dlp-shimmer" style={{ width: "62%" }} />
+            ) : null}
+
+            <div className="dlp-details" ref={detailsRef}>
+              {rows.slice(0, capacity)}
+              {settings.showDescription &&
+                (isLoading ? (
+                  <div
+                    style={{ display: "flex", flexDirection: "column", gap: "6px" }}
+                  >
+                    <div className="dlp-shimmer" style={{ width: "96%" }} />
+                    <div className="dlp-shimmer" style={{ width: "84%" }} />
+                    <div className="dlp-shimmer" style={{ width: "72%" }} />
+                  </div>
+                ) : descriptionText ? (
+                  <AutoScrollDescription
+                    text={descriptionText}
+                    resetKey={`${target.appId}-${pos.width}`}
+                    active={settings.descriptionSpeed > 0 && !settings.reduceMotion}
+                    speed={settings.descriptionSpeed * scale}
+                  />
+                ) : null)}
+            </div>
           </div>
 
           {(showAchievementsRow || showInCardHints) && (
@@ -356,7 +425,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                   }`}
                 >
                   <span className="dlp-ach-label">
-                    <FaTrophy size={10} />
+                    <FaTrophy size="0.95em" />
                     <span>
                       {achievements.achieved}/{achievements.total}
                     </span>

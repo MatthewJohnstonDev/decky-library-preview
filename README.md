@@ -11,7 +11,11 @@ Press **R3** on a game in Steam Home or Library to open the inspector. Browse wi
 
 ## Inspector
 
-The inspector starts at 380 px wide and keeps the media frame at 16:9. Choose a width from 280 to 560 px in Quick Access. Steam reviews and Metacritic share the first row. The second row shows available HowLongToBeat estimates, playtime and installed size. Achievements stay at the bottom.
+**Auto Width** uses about 30% of the screen (384 px on the Deck, 576 px at 1080p), within 280–760 px. New installs start on Auto. Existing installs keep their fixed width. Turn Auto off in Quick Access to choose 280–560 px. Text grows with the inspector when there is enough height.
+
+Alongside all-time reviews, Metacritic and HowLongToBeat, the inspector can show the full release date, publisher, the last 30 days of Steam reviews, Valve’s Deck compatibility notes and DLC count. Icons indicate controller support, multiplayer, co-op, Steam Cloud and Remote Play Together. Steam supplies playtime, last played and two-week activity locally, even offline.
+
+Short screens drop optional rows as space runs out. The first Deck limitation, play history and game features take priority over recent reviews, additional Deck notes and the publisher. The description fills the remaining space, with achievements at the bottom. Opening a game's context menu keeps the inspector on that game until you dismiss the menu or navigate away.
 
 In **Displayed Details**, set **Description Auto-Scroll** to Off, Slow, Normal or Fast. Long summaries pause for four seconds before scrolling. **Reduce Motion** keeps text and screenshots still, removes entrance animations and waits for a button press before playing a trailer.
 

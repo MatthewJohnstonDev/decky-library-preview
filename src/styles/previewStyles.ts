@@ -104,7 +104,8 @@ export const PREVIEW_STYLES = `
   background: #0b0e14;
   overflow: hidden;
   flex: 0 0 auto;
-  min-height: 150px;
+  min-height: 0;
+  max-height: 45%;
 }
 
 .dlp-poster {
@@ -126,7 +127,7 @@ export const PREVIEW_STYLES = `
   text-align: center;
   background: radial-gradient(circle at 25% 25%, #233349 0%, #101620 75%);
   color: rgba(230, 237, 245, 0.72);
-  font-size: 16px;
+  font-size: calc(16px * var(--dlp-scale, 1));
   font-weight: 700;
   letter-spacing: 0.02em;
 }
@@ -136,7 +137,7 @@ export const PREVIEW_STYLES = `
   inset: 0;
   width: 100%;
   height: 100%;
-  object-fit: cover;
+  object-fit: contain;
   opacity: 0;
   transition: opacity 260ms ease;
   background: #0b0e14;
@@ -155,7 +156,7 @@ export const PREVIEW_STYLES = `
   background: rgba(11, 14, 20, 0.76);
   border: 1px solid rgba(255, 255, 255, 0.16);
   color: #d0dfef;
-  font-size: 10px;
+  font-size: calc(10px * var(--dlp-scale, 1));
   font-weight: 600;
   letter-spacing: 0.04em;
   text-transform: uppercase;
@@ -182,7 +183,7 @@ export const PREVIEW_STYLES = `
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
-  padding: 15px 18px 16px;
+  padding: calc(15px * var(--dlp-scale)) min(5%, calc(18px * var(--dlp-scale))) calc(16px * var(--dlp-scale));
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -190,10 +191,10 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-body-top {
-  flex: 1 1 auto;
+  flex: 1 1 0;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: calc(10px * var(--dlp-scale));
   min-height: 0;
 }
 
@@ -206,7 +207,8 @@ export const PREVIEW_STYLES = `
 
 .dlp-title {
   margin: 0;
-  font-size: 19px;
+  overflow-wrap: anywhere;
+  font-size: calc(19px * var(--dlp-scale, 1));
   font-weight: 700;
   line-height: 1.22;
   color: #ffffff;
@@ -217,7 +219,10 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-subtitle {
-  font-size: 11.5px;
+  display: flex;
+  gap: 0.3em;
+  line-height: 1.3;
+  font-size: calc(11.5px * var(--dlp-scale, 1));
   font-weight: 500;
   color: #8b9bb0;
   margin-top: -4px;
@@ -231,18 +236,79 @@ export const PREVIEW_STYLES = `
   flex-wrap: wrap;
   align-items: center;
   gap: 5px 7px;
-  font-size: 12px;
+  font-size: calc(12px * var(--dlp-scale, 1));
   line-height: 1.3;
   color: #b7c5d3;
 }
 
-.dlp-stat-strip + .dlp-play-stats {
-  margin-top: -5px;
+.dlp-subtitle > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
+
+.dlp-subtitle > span + span {
+  flex-shrink: 0;
+}
+
+.dlp-details {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0;
+  min-height: 0;
+  gap: calc(8px * var(--dlp-scale));
+  font-size: calc(12px * var(--dlp-scale, 1));
+  color: #b7c5d3;
+}
+
+.dlp-details > .dlp-detail {
+  flex: none;
+  height: calc(16px * var(--dlp-scale));
+  line-height: calc(16px * var(--dlp-scale));
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+
+.dlp-features, .dlp-features span, .dlp-recent {
+  display: flex;
+  align-items: center;
+  gap: 0.45em;
+}
+
+.dlp-recent { order: -2; }
+.dlp-deck-note { order: -1; }
+
+.dlp-features {
+  gap: 0.65em;
+  color: #c2d7eb;
+}
+
+.dlp-features svg {
+  font-size: 1.15em;
+  color: #88bde2;
+  flex-shrink: 0;
+}
+
+.dlp-deck-note strong {
+  color: #e4c78c;
+}
+
+.dlp-publisher {
+  color: #9baec2;
+}
+
+/* Save vertical space when a wide fixed inspector leaves little room below the trailer. */
+.dlp-wide .dlp-body { padding-block: 10px; gap: 8px; }
+.dlp-wide .dlp-body-top { gap: 7px; }
+.dlp-compact .dlp-media { max-height: 32%; }
+.dlp-compact .dlp-title { -webkit-line-clamp: 1; }
+.dlp-compact .dlp-body { padding-block: 8px; gap: 6px; }
+.dlp-compact .dlp-body-top { gap: 5px; }
+.dlp-compact .dlp-subtitle { margin-top: 0; }
 
 .dlp-offline {
   flex-shrink: 0;
-  font-size: 11px;
+  font-size: calc(11px * var(--dlp-scale, 1));
   color: #aebdce;
 }
 
@@ -295,7 +361,7 @@ export const PREVIEW_STYLES = `
   align-items: center;
   padding: 1px 5px;
   border-radius: 3px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--dlp-scale, 1));
   font-weight: 800;
   white-space: nowrap;
   background: rgba(102, 204, 51, 0.16);
@@ -334,17 +400,20 @@ export const PREVIEW_STYLES = `
 
 .dlp-genre-row {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   gap: 5px;
 }
 
 .dlp-genre-tag {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   padding: 1px 6px;
   border-radius: 3px;
   background: rgba(255, 255, 255, 0.06);
   color: #a8b6c4;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--dlp-scale, 1));
   line-height: 1.35;
 }
 
@@ -406,7 +475,7 @@ export const PREVIEW_STYLES = `
   margin: 0;
   display: block;
   overflow: visible;
-  font-size: 13px;
+  font-size: calc(13px * var(--dlp-scale, 1));
   line-height: 1.54;
   color: #d2dce6;
   padding-bottom: 4px;
@@ -424,7 +493,7 @@ export const PREVIEW_STYLES = `
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 10.5px;
+  font-size: calc(10.5px * var(--dlp-scale, 1));
   color: #b4c4d6;
 }
 
@@ -474,7 +543,7 @@ export const PREVIEW_STYLES = `
   gap: 6px 12px;
   padding-top: 8px;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 11px;
+  font-size: calc(11px * var(--dlp-scale, 1));
   color: #8f9ead;
 }
 
@@ -495,7 +564,7 @@ export const PREVIEW_STYLES = `
   background: rgba(255, 255, 255, 0.14);
   border: 1px solid rgba(255, 255, 255, 0.16);
   color: #ffffff;
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--dlp-scale, 1));
   font-weight: 800;
   line-height: 1.25;
 }
@@ -567,8 +636,9 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-deck-badge {
-  width: 23px;
-  height: 23px;
+  font-size: calc(12px * var(--dlp-scale, 1));
+  width: calc(23px * var(--dlp-scale, 1));
+  height: calc(23px * var(--dlp-scale, 1));
   border-radius: 50%;
   display: inline-flex;
   align-items: center;
@@ -576,6 +646,11 @@ export const PREVIEW_STYLES = `
   flex-shrink: 0;
   border: 1.5px solid rgba(11, 14, 20, 0.85);
   box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
+}
+
+.dlp-deck-badge svg, .dlp-proton-badge svg, .dlp-trailer-badge svg {
+  width: auto;
+  height: 1.1em;
 }
 
 .dlp-deck-badge-verified {
@@ -591,13 +666,13 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-proton-badge {
-  height: 23px;
+  height: calc(23px * var(--dlp-scale, 1));
   padding: 0 8px 0 6px;
   border-radius: 999px;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 9.5px;
+  font-size: calc(9.5px * var(--dlp-scale, 1));
   font-weight: 800;
   letter-spacing: 0.04em;
   line-height: 1;

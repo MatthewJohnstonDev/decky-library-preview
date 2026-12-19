@@ -75,6 +75,7 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
           chromeHeaderHeight={state.chromeHeaderHeight}
           chromeFooterHeight={state.chromeFooterHeight}
           footerHintsSlot={state.footerHintsSlot}
+          menuOpen={state.menuOpen}
           settings={state.settings}
         />
       </PreviewErrorBoundary>

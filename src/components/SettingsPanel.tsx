@@ -177,19 +177,30 @@ export const SettingsPanel: React.FC = () => {
         </PanelSectionRow>
 
         <PanelSectionRow>
-          <SliderField
-            label="Inspector Width"
-            description="Width of the right-hand split inspector pane."
-            layout="below"
-            value={settings.splitWidth}
-            min={280}
-            max={560}
-            step={20}
-            showValue
-            valueSuffix=" px"
-            onChange={(splitWidth) => update({ splitWidth })}
+          <ToggleField
+            label="Auto Width"
+            description="Use about 30% of the screen. Turn off to restore your fixed width."
+            checked={settings.autoWidth}
+            onChange={(autoWidth) => update({ autoWidth })}
           />
         </PanelSectionRow>
+
+        {!settings.autoWidth && (
+          <PanelSectionRow>
+            <SliderField
+              label="Inspector Width"
+              description="Width of the right-hand split inspector pane."
+              layout="below"
+              value={settings.splitWidth}
+              min={280}
+              max={560}
+              step={20}
+              showValue
+              valueSuffix=" px"
+              onChange={(splitWidth) => update({ splitWidth })}
+            />
+          </PanelSectionRow>
+        )}
 
         <PanelSectionRow>
           <ButtonItem
@@ -253,10 +264,37 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Show Deck & ProtonDB Badges"
+            description="Include Valve’s notes for Playable and Unsupported games."
             checked={settings.showCompatibilityBadges}
             onChange={(showCompatibilityBadges) =>
               update({ showCompatibilityBadges })
             }
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Recent Reviews"
+            description="Compare the last 30 days with all Steam reviews."
+            checked={settings.showRecentReviews}
+            onChange={(showRecentReviews) => update({ showRecentReviews })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Game Features"
+            description="Include controller support, multiplayer, co-op, Steam Cloud, Remote Play Together and DLC count."
+            checked={settings.showFeatures}
+            onChange={(showFeatures) => update({ showFeatures })}
+          />
+        </PanelSectionRow>
+
+        <PanelSectionRow>
+          <ToggleField
+            label="Show Publisher"
+            checked={settings.showPublisher}
+            onChange={(showPublisher) => update({ showPublisher })}
           />
         </PanelSectionRow>
 
@@ -271,7 +309,7 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Show Library Status"
-            description="Show compact Installed / Disk Size and Playtime info inline."
+            description="Show install size, total playtime, last played and hours in the past two weeks."
             checked={settings.showLibraryStatus}
             onChange={(showLibraryStatus) => update({ showLibraryStatus })}
           />

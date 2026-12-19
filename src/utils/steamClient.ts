@@ -1,7 +1,15 @@
-import { findSP, getFocusNavController, Navigation, Router } from "@decky/ui";
+import {
+  findSP,
+  gamepadContextMenuClasses,
+  getFocusNavController,
+  Navigation,
+  Router,
+} from "@decky/ui";
 import type { AchievementProgress, LocalAppOverview } from "../types";
 import { isNonSteamAppId } from "./appIdExtractor";
 import { computeAchievementProgress, mapSteamReviewScoreToDesc } from "./reviewHelpers";
+import { sanitizeClassTokens } from "./splitHostCore";
+import { findBlockingOverlay, findOpenContextMenu, layerBelow } from "./steamOverlay";
 
 export {
   formatReviewCount,
@@ -187,6 +195,10 @@ export function getLocalAppTitle(appId: number): string | null {
   }
 }
 
+function nonNegativeInt(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
 export function getLocalAppOverview(appId: number): LocalAppOverview | null {
   try {
     const { store, overview, displayName } = lookupApp(appId);
@@ -260,6 +272,12 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
       isInstalled,
       sizeOnDiskBytes,
       minutesPlayedForever,
+      minutesPlayedTwoWeeks: nonNegativeInt(overview.minutes_playtime_last_two_weeks),
+      lastPlayedAt: nonNegativeInt(overview.rt_last_time_played),
+      releaseDate: nonNegativeInt(overview.rt_steam_release_date),
+      storeCategories: Array.isArray(overview.store_category)
+        ? overview.store_category.filter(Number.isInteger) : undefined,
+      controllerSupport: nonNegativeInt(overview.controller_support),
       reviewScoreDesc,
       reviewPercent,
       deckCategory,
@@ -306,38 +324,53 @@ function isSteamMoviePlaying(doc: Document): boolean {
   return Boolean(doc.querySelector?.('img[alt="Steam Spinner Preload"]'));
 }
 
-export function hasBlockingModalOrMenu(doc: Document): boolean {
-  if (isSteamMoviePlaying(doc)) return true;
+function hashedContextMenuClasses(): string[] {
+  try {
+    return sanitizeClassTokens([gamepadContextMenuClasses?.BasicContextMenuModal]);
+  } catch {
+    return [];
+  }
+}
+
+export type SteamOverlay = "none" | "menu" | "modal";
+
+/**
+ * Report what Steam is showing over the page. The context menu for a game opens in Steam's
+ * modal overlay as well, but it is reported separately because it only covers the page briefly.
+ */
+export function getSteamOverlay(doc: Document): SteamOverlay {
+  if (isSteamMoviePlaying(doc)) return "modal";
 
   try {
     const mainWinInst = getMainWindowInstance();
-    if (mainWinInst?.GetShowingGlobalModal?.()) {
-      return true;
-    }
-    if (mainWinInst?.MenuStore?.IsAnySideMenuVisible?.()) {
-      return true;
+    if (mainWinInst?.GetShowingGlobalModal?.() ||
+        mainWinInst?.MenuStore?.IsAnySideMenuVisible?.()) {
+      return "modal";
     }
   } catch {
     // Ignore store check failures
   }
 
   try {
-    const overlays = doc.querySelectorAll(
-      ".ModalOverlayContent, .FullModalOverlay, [role='dialog'][aria-modal='true']"
-    );
-    for (let i = 0; i < overlays.length; i += 1) {
-      const overlay = overlays[i] as HTMLElement;
-      if (typeof overlay.getBoundingClientRect === "function") {
-        const rect = overlay.getBoundingClientRect();
-        if (rect.width > 0 && rect.height > 0) {
-          return true;
-        }
-      }
-    }
+    const menu = findOpenContextMenu(doc, hashedContextMenuClasses());
+    if (findBlockingOverlay(doc, menu)) return "modal";
+    return menu ? "menu" : "none";
   } catch {
-    // Ignore
+    return "none";
   }
-  return false;
+}
+
+export function hasBlockingModalOrMenu(doc: Document): boolean {
+  return getSteamOverlay(doc) !== "none";
+}
+
+/** The z-index that puts the preview under Steam's open context menu and its backdrop. */
+export function contextMenuLayer(doc: Document): number {
+  try {
+    return layerBelow(findOpenContextMenu(doc, hashedContextMenuClasses()));
+  } catch {
+    return layerBelow(null);
+  }
 }
 
 /**

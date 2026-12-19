@@ -75,13 +75,12 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          TAG="${{ inputs.tag || github.ref_name }}"
-          if ! git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
-            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG" 2>/dev/null || true
-          fi
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" build/decky-library-preview.zip --clobber
           else
-            gh release create "$TAG" build/decky-library-preview.zip --title "$TAG" --generate-notes
+            # A shallow checkout may only have the commit, without the tag annotation.
+            git fetch --force origin "refs/tags/$TAG:refs/tags/$TAG"
+            gh release create "$TAG" build/decky-library-preview.zip --title "$TAG" --verify-tag --notes-from-tag
           fi
