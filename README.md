@@ -35,11 +35,29 @@ The plugin saves store details and header artwork as you browse. Before travelli
 
 An **Offline** label appears when the browser reports no connection or a store connection fails. **Cached** marks older data while the plugin tries to refresh it. Videos and screenshot slideshows require a connection.
 
+A failed refresh never removes saved details. If Steam or HowLongToBeat can't be reached, returns nothing usable or stops listing a game, the inspector keeps what it saved and tries again later. Lookups that failed while you were offline run again as soon as the connection returns.
+
 The cache defaults to 128 MB. Choose a limit between 32 and 512 MB, or use **Clear Offline Cache** to remove saved data. If the library exceeds the limit, older header images are removed first.
 
 ## Heroic games
 
-If the Heroic Integration plugin is also installed, Heroic games that it has matched to a Steam release show that release's trailers, description and reviews. Steam achievements are left out because Heroic copies don't earn them. Unmatched games appear as non-Steam games.
+If the Heroic Integration plugin is also installed, Heroic games that it has matched to a Steam release show that release's trailers, description, reviews and HowLongToBeat time. Steam achievements are left out because Heroic copies don't earn them. Unmatched games appear as non-Steam games.
+
+Other non-Steam shortcuts can only be found on HowLongToBeat by the name they have in your library, which may be one you typed. They aren't looked up unless you turn on **Look Up Non-Steam Games** below **HowLongToBeat Time** in Quick Access.
+
+## Privacy
+
+Library Preview has no analytics or telemetry, and nothing is sent to its developer. Your Deck contacts these services directly, which also tells them your IP address:
+
+| Service | When | What it receives |
+| --- | --- | --- |
+| Steam Store and Steam Web API | When you open a Steam game or preload installed games | The game's Steam app ID |
+| Steam's image and video servers | When artwork, screenshots or trailers load | The address of the image or video |
+| ProtonDB | When **Show Deck & ProtonDB Badges** is on | The game's Steam app ID |
+| HowLongToBeat | When **HowLongToBeat Time** isn't Off | The game's Steam title, including for Heroic games matched to Steam |
+| HowLongToBeat | When **Look Up Non-Steam Games** is also on | The shortcut's library name, including for matched Heroic games when the Steam title is unavailable |
+
+Playtime, install size and achievements come from Steam on your Deck and aren't sent anywhere. Store details, header artwork and HowLongToBeat times are saved in `~/homebrew/data/decky-library-preview/`, and **Clear Offline Cache** deletes them. Settings are saved in `~/homebrew/settings/decky-library-preview/`. Error logs name games by app ID, not by title.
 
 ## Compatibility
 

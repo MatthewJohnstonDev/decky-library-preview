@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import difflib
+import hashlib
 import html
 import json
 import os
 import re
 import sqlite3
 import ssl
+import tempfile
 import threading
 import time
 import urllib.error
@@ -69,6 +72,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "showControlHints": True,
     "maxResolution": 480,
     "hltbDisplay": "main",
+    # A shortcut's name is whatever the user typed, so it is sent to HowLongToBeat only when allowed.
+    "hltbNonSteam": False,
 }
 
 BLOCK_TAG_RE = re.compile(r"<(?:br\s*/?|/?(?:p|div|li|ul|ol|h[1-6]|tr)[^>]*)>", re.IGNORECASE)
@@ -187,6 +192,10 @@ def parse_hltb_entry(entry: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     }
 
 
+def disabled_hltb_result() -> Dict[str, Any]:
+    return {**parse_hltb_entry(None), "status": "disabled"}
+
+
 def clean_html_text(raw: Optional[str]) -> str:
     """Decode HTML entities, strip tags, and normalize whitespace."""
     if not raw:
@@ -261,6 +270,53 @@ def parse_protondb_tier(payload: Any) -> Optional[str]:
         return None
     tier = str(payload.get("tier") or "").strip().lower()
     return tier if tier in PROTONDB_TIERS else None
+
+
+class InvalidResponseError(ValueError):
+    """A service answered without usable data, for example with an empty object."""
+
+
+def check_appdetails(app_id: int, payload: Any) -> None:
+    """Reject a reply that can't be Steam's answer for this app, so it never replaces saved details.
+
+    Steam answers {"<id>": {"success": false}} for an app it doesn't list. A reply without that
+    entry, such as {} or null, or a listed app without a name, counts as a failed request.
+    """
+    entry = payload.get(str(app_id)) if isinstance(payload, dict) else None
+    if not isinstance(entry, dict) or "success" not in entry:
+        raise InvalidResponseError("Steam returned no entry for the app")
+    data = entry.get("data")
+    if entry["success"] and not (isinstance(data, dict) and str(data.get("name") or "").strip()):
+        raise InvalidResponseError("Steam returned incomplete details")
+
+
+def _as_int(value: Any) -> int:
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return 0
+
+
+def find_store_item(app_id: int, payload: Any) -> Optional[Dict[str, Any]]:
+    """Return this app's successful entry from an IStoreBrowseService reply."""
+    response = payload.get("response") if isinstance(payload, dict) else None
+    items = response.get("store_items") if isinstance(response, dict) else None
+    for item in items if isinstance(items, list) else []:
+        # Failed items can still echo the requested ID. Some replies omit the result code.
+        if not isinstance(item, dict) or item.get("success", 1) != 1:
+            continue
+        if app_id in (_as_int(item.get("appid")), _as_int(item.get("id"))):
+            return item
+    return None
+
+
+def has_store_ratings(app_id: int, payload: Any) -> bool:
+    """True when a reviews reply describes this app, even one with no reviews yet."""
+    if find_store_item(app_id, payload) is not None:
+        return True
+    # The older appreviews format carries no app ID.
+    return (isinstance(payload, dict) and payload.get("success") == 1
+            and isinstance(payload.get("query_summary"), dict))
 
 
 def parse_steam_responses(
@@ -370,15 +426,7 @@ def parse_store_ratings(
     deck_category = 0
 
     if isinstance(reviews_payload, dict) and isinstance(reviews_payload.get("response"), dict):
-        store_items = reviews_payload["response"].get("store_items") or []
-        matched_item = next(
-            (
-                it
-                for it in store_items
-                if isinstance(it, dict) and int(it.get("appid") or it.get("id") or 0) == app_id
-            ),
-            store_items[0] if store_items and isinstance(store_items[0], dict) else None,
-        )
+        matched_item = find_store_item(app_id, reviews_payload)
         if isinstance(matched_item, dict):
             platforms_obj = matched_item.get("platforms")
             if isinstance(platforms_obj, dict):
@@ -437,6 +485,24 @@ EXTRA_FIELDS = {
 }
 
 
+def keep_saved_extras(fresh: Dict[str, Any], saved: Dict[str, Any]) -> Dict[str, Any]:
+    """Carry optional details over from the previous save until they are looked up again.
+
+    New store details arrive without reviews, ProtonDB, recent reviews or Deck notes. Each one is
+    marked as not ready, so it is fetched again, but the saved value stays if that lookup fails.
+    """
+    merged = dict(fresh)
+    for kind, keys in EXTRA_FIELDS.items():
+        for key in keys:
+            # Appdetails uses zero for an unknown count or category. A 0% rating is valid.
+            missing = merged.get(key) is None or (key in ("totalReviews", "deckCategory") and merged[key] == 0)
+            if missing and saved.get(key) is not None:
+                merged[key] = saved[key]
+        # An explicit False also stops _read_cache treating carried-over reviews as current.
+        merged[kind + "Ready"] = False
+    return merged
+
+
 def parse_recent_reviews(payload: Dict[str, Any]) -> Dict[str, Any]:
     # Steam supplies a separate daily series for the last 30 days. The longer
     # history contains overlapping monthly totals and must not be counted.
@@ -470,6 +536,25 @@ def parse_deck_notes(app_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(token, str) and re.fullmatch(r"#SteamDeckVerified_TestResult_\w+", token):
                 notes.append({"type": item["display_type"], "token": token})
     return {"deckNotes": notes}
+
+
+def write_json_atomic(path: Path, data: Any) -> None:
+    """Replace a JSON file in one step, so a failed write leaves the previous file intact."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh, indent=2)
+            fh.flush()
+            os.fsync(fh.fileno())
+        with contextlib.suppress(OSError):
+            # Keep the permissions of the file being replaced. mkstemp creates it as 0600.
+            os.chmod(tmp, path.stat().st_mode & 0o777 if path.exists() else 0o644)
+        os.replace(tmp, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
 
 
 def _build_ssl_context() -> ssl.SSLContext:
@@ -522,6 +607,8 @@ class Plugin:
         self._reviews_rate_limit_until: float = 0.0
         self._extra_cooldowns: Dict[str, float] = {}
         self._cache_generation: int = 0
+        # Counts reconnections. A failure saved before the latest one is retried at once.
+        self._connection_epoch: int = 0
         self._ssl_ctx: Optional[ssl.SSLContext] = None
 
     async def _main(self) -> None:
@@ -675,9 +762,7 @@ class Plugin:
 
         if migrated:
             try:
-                self.settings_file.parent.mkdir(parents=True, exist_ok=True)
-                with open(self.settings_file, "w", encoding="utf-8") as fh:
-                    json.dump(merged, fh, indent=2)
+                write_json_atomic(self.settings_file, merged)
             except Exception as exc:
                 decky.logger.warning(f"Failed to persist migrated settings: {exc}")
         return merged
@@ -706,7 +791,7 @@ class Plugin:
             merged["showOnHome"] = bool(new_settings["showOnHome"])
         if "showOnLibrary" in new_settings:
             merged["showOnLibrary"] = bool(new_settings["showOnLibrary"])
-        for key in ("autoWidth", "showRecentReviews", "showFeatures", "showPublisher"):
+        for key in ("autoWidth", "showRecentReviews", "showFeatures", "showPublisher", "hltbNonSteam"):
             if key in new_settings:
                 merged[key] = bool(new_settings[key])
         if "splitWidth" in new_settings:
@@ -744,21 +829,63 @@ class Plugin:
         return dict(self.settings)
 
     async def save_settings(self, new_settings: Dict[str, Any]) -> Dict[str, Any]:
-        sanitized = self._sanitize_settings(new_settings)
+        """Apply the keys given and return every setting. The frontend sends only what changed."""
         try:
-            self.settings_file.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.settings_file, "w", encoding="utf-8") as fh:
-                json.dump(sanitized, fh, indent=2)
-            old_limit = self.settings["cacheLimitMB"]
-            self.settings = sanitized
-            if sanitized["cacheLimitMB"] < old_limit:
-                with self._db_lock:
-                    self._trim_cache_locked()
+            sanitized = self._sanitize_settings(new_settings)
+        except (TypeError, ValueError, OverflowError) as exc:
+            decky.logger.error(f"Invalid settings: {exc}")
+            return dict(self.settings)
+        # Search workers can finish setup during the write. Revoke access now and grant it only on success.
+        if not sanitized["hltbNonSteam"]:
+            self.settings["hltbNonSteam"] = False
+        if sanitized["hltbDisplay"] == "off":
+            self.settings["hltbDisplay"] = "off"
+        try:
+            write_json_atomic(self.settings_file, sanitized)
         except Exception as exc:
             decky.logger.error(f"Failed to save settings: {exc}")
+            return {**self.settings, "saveFailed": True}
+
+        old_limit = self.settings["cacheLimitMB"]
+        self.settings = sanitized
+        if sanitized["cacheLimitMB"] < old_limit:
+            try:
+                with self._db_lock:
+                    self._trim_cache_locked()
+            except Exception as exc:
+                decky.logger.error(f"Failed to trim cache: {exc}")
         return dict(self.settings)
 
-    def _read_cache(self, app_id: int) -> Tuple[Optional[Dict[str, Any]], bool]:
+    def _failure_ttl(self, data: Dict[str, Any]) -> float:
+        # A failed request is retried after a minute, or at once after the connection returns.
+        return TRANSIENT_ERROR_SECONDS if data.get("connectionEpoch") == self._connection_epoch else 0
+
+    def _forget_inflight(self) -> None:
+        # New callers start their own request instead of joining one already running.
+        self._inflight.clear()
+        self._extra_inflight.clear()
+        self._header_inflight.clear()
+        self._hltb_inflight.clear()
+
+    def _invalidate_pending_requests(self) -> None:
+        # Late replies must not write into a cache that has been cleared.
+        self._cache_generation += 1
+        self._forget_inflight()
+
+    async def connection_restored(self) -> None:
+        """Retry lookups that failed while offline. Steam's rate-limit cooldowns still apply.
+
+        Requests already running are not joined again, but their results are still saved: only
+        Clear Cache raises the cache generation. A failure from before the reconnect is dropped.
+        """
+        self._connection_epoch += 1
+        self._forget_inflight()
+
+    def _keep_saved(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """Saved data to write back unchanged when a refresh finds nothing better."""
+        return {k: v for k, v in data.items() if k not in ("cached", "stale", "offline")}
+
+    def _read_cache(self, app_id: int, *, successes_only: bool = False) -> Tuple[Optional[Dict[str, Any]], bool]:
         """Return (cached_data, is_fresh). Stale entries are returned with is_fresh=False."""
         with self._db_lock:
             if self._db_conn is None:
@@ -772,6 +899,8 @@ class Plugin:
             return None, False
 
         data_json, fetched_at, is_error = row
+        if successes_only and is_error:
+            return None, False
         try:
             data = json.loads(data_json)
         except Exception:
@@ -779,7 +908,7 @@ class Plugin:
 
         ttl = ERROR_CACHE_TTL_SECONDS if is_error else VALID_CACHE_TTL_SECONDS
         if data.get("status") == "error":
-            ttl = TRANSIENT_ERROR_SECONDS
+            ttl = self._failure_ttl(data)
         schema_ok = data.get("schemaVersion") == CACHE_SCHEMA_VERSION
         # Version 5 previews from before progressive loading already contain
         # successful lookups. Keep them without refetching or migrating rows.
@@ -862,9 +991,10 @@ class Plugin:
         except RateLimitError:
             self._rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
             raise
+        check_appdetails(app_id, details)
         return parse_steam_responses(app_id, details, None)
 
-    async def _resolve_extra(self, app_id: int, kind: str, generation: int) -> Dict[str, Any]:
+    async def _resolve_extra(self, app_id: int, kind: str, generation: int, epoch: int) -> Dict[str, Any]:
         try:
             if time.time() < self._extra_cooldowns.get(kind, 0):
                 return {}
@@ -872,6 +1002,8 @@ class Plugin:
                 if time.time() < self._reviews_rate_limit_until:
                     return {}
                 raw = await asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
+                if not has_store_ratings(app_id, raw):
+                    raise InvalidResponseError("Steam returned no ratings for the app")
                 patch = parse_store_ratings(app_id, raw)
                 if not patch["totalReviews"]:
                     # Keep the recommendations count from appdetails.
@@ -884,6 +1016,8 @@ class Plugin:
                 patch = parse_deck_notes(app_id, await asyncio.to_thread(self._fetch_json_sync, url))
             else:
                 raw = await asyncio.to_thread(self._fetch_protondb_sync, app_id)
+                if not isinstance(raw, dict) or "tier" not in raw:
+                    raise InvalidResponseError("ProtonDB returned no tier")
                 patch = {"protondbTier": parse_protondb_tier(raw)}
         except RateLimitError:
             if kind == "reviews":
@@ -898,8 +1032,11 @@ class Plugin:
         # Re-read after awaiting. Concurrent extras must not overwrite one another
         # or extend the lifetime of the original Steam details.
         current, fresh = self._read_cache(app_id)
-        if generation != self._cache_generation or not fresh or not current:
+        if generation != self._cache_generation or not fresh or not current or current.get("status") != "ok":
             return {}
+        if epoch != self._connection_epoch and current.get(kind + "Ready"):
+            # A second lookup after reconnect already supplied this extra.
+            return {kind + "Ready": True, **{k: current.get(k) for k in EXTRA_FIELDS[kind]}}
         patch[kind + "Ready"] = True
         current.update(patch)
         current["cached"] = False
@@ -946,13 +1083,26 @@ class Plugin:
 
         return await self._shared_request(
             self._extra_inflight, (app_id, kind),
-            lambda: self._resolve_extra(app_id, kind, self._cache_generation),
+            lambda: self._resolve_extra(app_id, kind, self._cache_generation, self._connection_epoch),
         )
+
+    def _concurrent_success(self, key: int | str) -> Optional[Dict[str, Any]]:
+        """Only stale or missing entries start a fetch. A fresh success arrived during our wait.
+
+        A reconnect allows two requests for one key. Ignore cooldown rows here, since a miss
+        can leave old details in the cache with a new timestamp.
+        """
+        if isinstance(key, int):
+            current, fresh = self._read_cache(key, successes_only=True)
+        else:
+            current, fresh = self._read_hltb_cache(key, successes_only=True)
+        return current if fresh and current and current.get("status") == "ok" else None
 
     async def _resolve_preview(
         self,
         app_id: int,
         stale_data: Optional[Dict[str, Any]],
+        epoch: int,
         cache_generation: Optional[int] = None,
     ) -> Dict[str, Any]:
         now = time.time()
@@ -984,6 +1134,24 @@ class Plugin:
 
         try:
             parsed = await self._fetch_from_steam(app_id)
+            current = self._concurrent_success(app_id)
+            if current and (epoch != self._connection_epoch or parsed.get("status") != "ok"):
+                return current
+            saved = (current or stale_data) if (
+                cache_generation is None or self._cache_generation == cache_generation
+            ) else None
+            # A pre-reconnect miss must not replace newer details, even with an old fallback.
+            if epoch != self._connection_epoch and parsed.get("status") != "ok":
+                return saved or parsed
+            if saved is not None:
+                if parsed.get("status") != "ok":
+                    # Steam no longer lists the app, perhaps only in this region. Keep what was saved,
+                    # and ask again only after the error cooldown.
+                    self._write_cache(
+                        app_id, self._keep_saved(saved), is_error=True, cache_generation=cache_generation,
+                    )
+                    return saved
+                parsed = keep_saved_extras(parsed, saved)
             is_error = parsed.get("status") != "ok"
             self._write_cache(
                 app_id,
@@ -994,6 +1162,8 @@ class Plugin:
             return parsed
         except RateLimitError:
             decky.logger.warning(f"Steam rate limit hit while fetching app {app_id}")
+            if current := self._concurrent_success(app_id):
+                return current
             if stale_data is not None and (
                 cache_generation is None or self._cache_generation == cache_generation
             ):
@@ -1020,6 +1190,8 @@ class Plugin:
             }
         except Exception as exc:
             decky.logger.warning(f"Failed fetching preview for app {app_id}: {exc}")
+            if current := self._concurrent_success(app_id):
+                return current
             if stale_data is not None and (
                 cache_generation is None or self._cache_generation == cache_generation
             ):
@@ -1030,6 +1202,7 @@ class Plugin:
                 "appId": app_id,
                 "status": "error",
                 "offline": isinstance(exc, OSError) and not isinstance(exc, urllib.error.HTTPError),
+                "connectionEpoch": epoch,
                 "title": None,
                 "shortDescription": "",
                 "headerImage": None,
@@ -1047,12 +1220,14 @@ class Plugin:
                 "screenshots": [],
                 "cached": False,
             }
-            self._write_cache(
-                app_id,
-                error_payload,
-                is_error=True,
-                cache_generation=cache_generation,
-            )
+            # A request that started before the connection returned must not replace newer results.
+            if epoch == self._connection_epoch:
+                self._write_cache(
+                    app_id,
+                    error_payload,
+                    is_error=True,
+                    cache_generation=cache_generation,
+                )
             return error_payload
 
     async def get_game_preview(self, app_id: int) -> Dict[str, Any]:
@@ -1116,10 +1291,12 @@ class Plugin:
             return {"appId": numeric_id, "status": "error", "cached": False, "offline": True}
         return await self._shared_request(
             self._inflight, numeric_id,
-            lambda: self._resolve_preview(numeric_id, cached_data, self._cache_generation),
+            lambda: self._resolve_preview(numeric_id, cached_data, self._connection_epoch, self._cache_generation),
         )
 
-    def _read_hltb_cache(self, cache_key: str) -> Tuple[Optional[Dict[str, Any]], bool]:
+    def _read_hltb_cache(
+        self, cache_key: str, *, successes_only: bool = False,
+    ) -> Tuple[Optional[Dict[str, Any]], bool]:
         with self._db_lock:
             if self._db_conn is None:
                 return None, False
@@ -1132,6 +1309,8 @@ class Plugin:
             return None, False
 
         data_json, fetched_at, is_error = row
+        if successes_only and is_error:
+            return None, False
         try:
             data = json.loads(data_json)
         except Exception:
@@ -1139,7 +1318,7 @@ class Plugin:
 
         ttl = ERROR_CACHE_TTL_SECONDS if is_error else HLTB_CACHE_TTL_SECONDS
         if data.get("status") == "error":
-            ttl = TRANSIENT_ERROR_SECONDS
+            ttl = self._failure_ttl(data)
         schema_ok = data.get("schemaVersion") == HLTB_CACHE_SCHEMA_VERSION
         is_fresh = schema_ok and (time.time() - float(fetched_at)) < ttl
         data["cached"] = True
@@ -1296,6 +1475,10 @@ class Plugin:
             pass
         return None
 
+    def _hltb_allowed(self, app_id: int) -> bool:
+        settings = self.settings
+        return settings["hltbDisplay"] != "off" and (0 < app_id < 2147483648 or settings["hltbNonSteam"])
+
     def _query_hltb_sync(self, app_id: int, game_name: str) -> Dict[str, Any]:
         terms = [t for t in normalize_game_title(game_name).split(" ") if t]
         if not terms:
@@ -1345,9 +1528,15 @@ class Plugin:
                     extra_headers["x-hp-val"] = str(hp_val)
                     payload[hp_key] = hp_val
 
+            # Setup can take time. Recheck before sending the title, including on a retry.
+            if not self._hltb_allowed(app_id):
+                return disabled_hltb_result()
             try:
                 res = self._post_json_sync(search_url, payload, headers=extra_headers)
-                best = select_best_hltb_match(res.get("data"), app_id, game_name)
+                results = res.get("data") if isinstance(res, dict) else None
+                if not isinstance(results, list):
+                    raise InvalidResponseError("HowLongToBeat returned no results list")
+                best = select_best_hltb_match(results, app_id, game_name)
                 return parse_hltb_entry(best)
             except urllib.error.HTTPError as exc:
                 if exc.code in (403, 404) and attempt == 0:
@@ -1366,14 +1555,35 @@ class Plugin:
         app_id: int,
         game_name: str,
         stale_data: Optional[Dict[str, Any]],
+        epoch: int,
         cache_generation: Optional[int] = None,
     ) -> Dict[str, Any]:
         try:
             # Leave workers free for Steam while initialising or browsing rapidly.
             async with self._hltb_slots:
                 if cache_generation is not None and cache_generation != self._cache_generation:
-                    return parse_hltb_entry(None)
+                    # The cache was cleared. "error" tells the frontend not to keep this answer.
+                    return {**parse_hltb_entry(None), "status": "error"}
+                if not self._hltb_allowed(app_id):
+                    return disabled_hltb_result()
                 parsed = await asyncio.to_thread(self._query_hltb_sync, app_id, game_name)
+            if parsed.get("status") == "disabled":
+                return parsed
+            if epoch != self._connection_epoch or parsed.get("status") != "ok":
+                if current := self._concurrent_success(cache_key):
+                    return current
+            saved = stale_data if stale_data is not None and (
+                cache_generation is None or self._cache_generation == cache_generation
+            ) else None
+            if epoch != self._connection_epoch and parsed.get("status") != "ok":
+                return saved or parsed
+            if parsed.get("status") != "ok" and saved is not None:
+                # Keep times found before if a later search misses the game, and search again
+                # only after the error cooldown.
+                self._write_hltb_cache(
+                    cache_key, self._keep_saved(saved), is_error=True, cache_generation=cache_generation,
+                )
+                return saved
             self._write_hltb_cache(
                 cache_key,
                 parsed,
@@ -1382,7 +1592,14 @@ class Plugin:
             )
             return parsed
         except Exception as exc:
-            decky.logger.info(f"HLTB lookup failed for '{game_name}': {exc}")
+            # Never log the title. A non-Steam game's name is whatever the user called it, so a
+            # title-only lookup is identified by a short hash of its cache key.
+            label = f"app {app_id}" if app_id > 0 else (
+                "title lookup " + hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:8]
+            )
+            decky.logger.info(f"HLTB lookup failed for {label}: {exc}")
+            if current := self._concurrent_success(cache_key):
+                return current
             if stale_data is not None and (
                 cache_generation is None or self._cache_generation == cache_generation
             ):
@@ -1394,14 +1611,16 @@ class Plugin:
                 "mainExtraHours": None,
                 "completionistHours": None,
                 "allStylesHours": None,
+                "connectionEpoch": epoch,
                 "cached": False,
             }
-            self._write_hltb_cache(
-                cache_key,
-                err_payload,
-                is_error=True,
-                cache_generation=cache_generation,
-            )
+            if epoch == self._connection_epoch:
+                self._write_hltb_cache(
+                    cache_key,
+                    err_payload,
+                    is_error=True,
+                    cache_generation=cache_generation,
+                )
             return err_payload
 
     async def get_hltb_time(self, app_id: int, game_name: str, cache_only: bool = False) -> Dict[str, Any]:
@@ -1414,6 +1633,11 @@ class Plugin:
         except (TypeError, ValueError):
             numeric_id = 0
 
+        # The frontend checks both settings too, but it can ask before it has loaded them.
+        # A non-Steam game is searched by its library name, which the user chose.
+        if not self._hltb_allowed(numeric_id):
+            return disabled_hltb_result()
+
         cache_key = f"{numeric_id}:{norm}" if numeric_id > 0 else f"title:{norm}"
         cached_data, is_fresh = self._read_hltb_cache(cache_key)
         if cached_data is not None and is_fresh:
@@ -1421,9 +1645,14 @@ class Plugin:
 
         if cache_only:
             return cached_data or parse_hltb_entry(None)
+        # Only saved times are a fallback. If a retry fails, give it a new one-minute cooldown.
+        if cached_data is not None and cached_data.get("status") != "ok":
+            cached_data = None
         return await self._shared_request(
             self._hltb_inflight, cache_key,
-            lambda: self._resolve_hltb(cache_key, numeric_id, game_name, cached_data, self._cache_generation),
+            lambda: self._resolve_hltb(
+                cache_key, numeric_id, game_name, cached_data, self._connection_epoch, self._cache_generation,
+            ),
         )
 
     def _fetch_header_sync(self, url: str) -> Tuple[str, bytes]:
@@ -1544,11 +1773,7 @@ class Plugin:
         self._preload = {"state": "idle", "total": 0, "processed": 0, "failed": 0}
         try:
             with self._db_lock:
-                self._cache_generation += 1
-                self._inflight.clear()
-                self._extra_inflight.clear()
-                self._header_inflight.clear()
-                self._hltb_inflight.clear()
+                self._invalidate_pending_requests()
                 if self._db_conn is not None:
                     self._db_conn.execute("DELETE FROM game_previews")
                     self._db_conn.execute("DELETE FROM hltb_cache")

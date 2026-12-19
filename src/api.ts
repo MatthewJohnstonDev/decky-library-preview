@@ -15,10 +15,17 @@ export async function fetchSettings(): Promise<PluginSettings> {
 export async function updateSettings(
   next: Partial<PluginSettings>
 ): Promise<PluginSettings> {
-  return call<[new_settings: Partial<PluginSettings>], PluginSettings>(
+  const saved = await call<[new_settings: Partial<PluginSettings>], PluginSettings & { saveFailed?: boolean }>(
     "save_settings",
     next
   );
+  if (saved.saveFailed) throw new Error("Could not persist Library Preview settings");
+  return saved;
+}
+
+/** Retry lookups that failed while offline. Steam's rate limits still apply. */
+export function notifyConnectionRestored(): Promise<void> {
+  return call<[], void>("connection_restored");
 }
 
 export function fetchGamePreview(appId: number, allowStale = true, cacheOnly = false): Promise<GamePreviewData> {

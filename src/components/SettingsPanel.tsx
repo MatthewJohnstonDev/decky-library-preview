@@ -57,6 +57,7 @@ export const SettingsPanel: React.FC = () => {
   const [settings, setSettings] = useState<PluginSettings>(() =>
     settingsStore.getSnapshot()
   );
+  const [saveWarning, setSaveWarning] = useState(() => settingsStore.getSaveWarning());
   const [cacheStats, setCacheStats] = useState<CacheStats | null>(null);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
@@ -77,7 +78,10 @@ export const SettingsPanel: React.FC = () => {
   };
 
   useEffect(() => {
-    const unsub = settingsStore.subscribe(setSettings);
+    const unsub = settingsStore.subscribe((next, warning) => {
+      setSettings(next);
+      setSaveWarning(warning);
+    });
     void settingsStore.init();
     void refreshStats();
     return () => {
@@ -144,6 +148,13 @@ export const SettingsPanel: React.FC = () => {
   return (
     <div>
       <PanelSection title="Split-Screen Inspector">
+        {saveWarning && (
+          <PanelSectionRow>
+            <div role="alert" style={{ color: "#ffcf70" }}>
+              Couldn’t save settings. Retrying automatically. Restarting Decky may undo your changes.
+            </div>
+          </PanelSectionRow>
+        )}
         <PanelSectionRow>
           <ToggleField
             label="Enable Library Preview"
@@ -226,6 +237,26 @@ export const SettingsPanel: React.FC = () => {
             }
           />
         </PanelSectionRow>
+
+        {settings.hltbDisplay !== "off" && (
+          <PanelSectionRow>
+            <ToggleField
+              label="Look Up Non-Steam Games"
+              description="Send each shortcut's library name to HowLongToBeat. Matched Heroic games use the Steam title when available."
+              checked={settings.hltbNonSteam}
+              onChange={(hltbNonSteam) => update({ hltbNonSteam })}
+            />
+          </PanelSectionRow>
+        )}
+
+        {(saveWarning === "hltb" || saveWarning === "shortcuts") && (
+          <PanelSectionRow>
+            <div role="status" style={{ color: "#ffcf70" }}>
+              {saveWarning === "hltb" ? "HowLongToBeat is off" : "Shortcut name lookups are off"} for this
+              session only. Wait for this warning to clear before restarting Decky.
+            </div>
+          </PanelSectionRow>
+        )}
 
         <PanelSectionRow>
           <ToggleField

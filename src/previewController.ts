@@ -1,5 +1,11 @@
 import { mediaState } from "./utils/media";
-import { fetchHeader, fetchGamePreview, fetchHltbTime, fetchPreviewExtra } from "./api";
+import {
+  fetchHeader,
+  fetchGamePreview,
+  fetchHltbTime,
+  fetchPreviewExtra,
+  notifyConnectionRestored,
+} from "./api";
 import { diagnosticsStore } from "./diagnosticsStore";
 import { settingsStore } from "./settingsStore";
 import {
@@ -157,6 +163,10 @@ class PreviewController {
 
   private listeners: Set<OverlayListener> = new Set();
   private cacheGeneration = 0;
+  // The last HowLongToBeat lookup the open preview asked for, even one its settings blocked.
+  private hltbRequest: { target: CardTarget; storeAppId: number | null; gameName: string } | null = null;
+  private hltbWait: AbortController | null = null;
+  private extraWaits = new Map<PreviewExtraKind, AbortController>();
   private memoryCache = new AsyncLruCache<number, GamePreviewData>({
     maxEntries: MAX_MEMORY_CACHE,
     shouldCache: (result) =>
@@ -220,6 +230,11 @@ class PreviewController {
   }
 
   private setState(patch: Partial<PreviewOverlayState>, layoutChanged = false): void {
+    if ("activeTarget" in patch) {
+      this.cancelHltbWait();
+      this.cancelExtraWaits();
+      this.hltbRequest = null;
+    }
     if (patch.sessionOpen === false) {
       this.sessionPage = null;
       this.clearTrailerTimer();
@@ -446,6 +461,16 @@ class PreviewController {
           void this.loadAchievementsForApp(activeTarget.appId);
         }
       }
+      // A lookup the settings blocked runs once they allow it.
+      const hltbAllowed = (previous.hltbDisplay === "off" && next.hltbDisplay !== "off") ||
+        (!previous.hltbNonSteam && next.hltbNonSteam);
+      const request = this.hltbRequest;
+      if (next.hltbDisplay === "off" || (request?.storeAppId === null && !next.hltbNonSteam)) {
+        this.cancelHltbWait();
+      }
+      if (next.enabled && hltbAllowed && request && request.target === activeTarget) {
+        void this.loadHltbForApp(request.target, request.storeAppId, request.gameName);
+      }
       if (!next.enabled) {
         this.dismissPreview("disabled");
       }
@@ -467,6 +492,7 @@ class PreviewController {
       this.settingsUnsub();
       this.settingsUnsub = null;
     }
+    settingsStore.stop();
     this.detachFromSPWindow();
     diagnosticsStore.update({ renderMode: "none", lastState: "stopped" });
   }
@@ -628,6 +654,8 @@ class PreviewController {
   }
 
   clearMemoryCache(): void {
+    this.cancelHltbWait();
+    this.cancelExtraWaits();
     this.cacheGeneration++;
     this.memoryCache.clear();
     this.extraCache.clear();
@@ -672,7 +700,25 @@ class PreviewController {
     }
   }
 
+  private cancelExtraWaits(): void {
+    for (const wait of this.extraWaits.values()) wait.abort();
+    this.extraWaits.clear();
+  }
+
   private async loadExtra(storeAppId: number, kind: PreviewExtraKind): Promise<void> {
+    if (kind !== "reviews") {
+      // The backend refuses disabled extras. Don't cache that refusal while enabling them.
+      const permission = kind === "recent" ? "showRecentReviews" : "showCompatibilityBadges";
+      if (settingsStore.isPending(permission)) {
+        if (this.extraWaits.has(kind)) return;
+        const wait = new AbortController();
+        this.extraWaits.set(kind, wait);
+        await settingsStore.whenSettled(wait.signal, [permission]);
+        if (wait.signal.aborted) return;
+        this.extraWaits.delete(kind);
+      }
+      if (!this.state.settings[permission] || this.state.activeStoreAppId !== storeAppId) return;
+    }
     if (this.state.offline || this.state.activePreview?.offline || this.state.activePreview?.stale) return;
     const generation = this.cacheGeneration;
     try {
@@ -719,14 +765,37 @@ class PreviewController {
     }
   }
 
-  private async loadHltbForApp(appId: number, storeAppId: number | null, gameName: string | null): Promise<void> {
-    if (this.state.settings.hltbDisplay === "off" || !gameName) {
+  private cancelHltbWait(): void {
+    this.hltbWait?.abort();
+    this.hltbWait = null;
+  }
+
+  private async loadHltbForApp(
+    target: CardTarget, storeAppId: number | null, gameName: string
+  ): Promise<void> {
+    this.cancelHltbWait();
+    this.hltbRequest = { target, storeAppId, gameName };
+    const { hltbDisplay, hltbNonSteam } = this.state.settings;
+    if (hltbDisplay === "off" || (storeAppId === null && !hltbNonSteam)) {
+      // If saved permissions arrive later, the settings subscriber resumes this lookup.
+      void settingsStore.init();
       return;
     }
     const generation = this.cacheGeneration;
+    // Steam titles need only the display setting. Shortcut names need both permissions.
+    const wait = new AbortController();
+    this.hltbWait = wait;
+    await settingsStore.whenSettled(wait.signal,
+      storeAppId === null ? ["hltbDisplay", "hltbNonSteam"] : ["hltbDisplay"]);
+    if (wait.signal.aborted) return;
+    this.hltbWait = null;
+    if (generation !== this.cacheGeneration || this.state.activeTarget !== target) return;
+    // Steam can flag a shortcut with an ordinary app ID. Use the backend's title-only ID (0)
+    // in that case so it rechecks the non-Steam permission before sending the name.
+    const lookupId = storeAppId ?? (isNonSteamAppId(target.appId) ? target.appId : 0);
     try {
-      const result = await this.fetchHltbCached(storeAppId ?? appId, gameName);
-      if (generation === this.cacheGeneration && this.state.activeTarget?.appId === appId) {
+      const result = await this.fetchHltbCached(lookupId, gameName);
+      if (generation === this.cacheGeneration && this.state.activeTarget === target) {
         this.setState({ activeHltb: result });
       }
     } catch {
@@ -794,7 +863,13 @@ class PreviewController {
       lastState: "showing",
     });
 
-    if (overview?.displayName) void this.loadHltbForApp(appId, storeAppId, overview.displayName);
+    // Steam names its own games, so their lookup starts at once. A shortcut has the name the user
+    // gave it: a matched Heroic game waits for its Steam title, and the rest need permission.
+    const shortcut = isNonSteamAppId(appId) || Boolean(overview?.isNonSteam);
+    const localName = overview?.displayName || null;
+    if (localName && (!shortcut || storeAppId === null)) {
+      void this.loadHltbForApp(target, storeAppId, localName);
+    }
     if (storeAppId === null) return;
     // Achievements use the library ID, because Heroic copies do not earn the Steam ones.
     if (this.state.settings.showAchievements && overview) {
@@ -808,7 +883,10 @@ class PreviewController {
       if (!cached) this.setState({ activePreview: preview });
       if (preview.title) {
         diagnosticsStore.update({ lastTitle: preview.title });
-        if (!overview?.displayName) void this.loadHltbForApp(appId, storeAppId, preview.title);
+        if (shortcut || !localName) void this.loadHltbForApp(target, storeAppId, preview.title);
+      } else if (shortcut && localName) {
+        // Without a Steam title, a matched shortcut falls back to its library name if allowed.
+        void this.loadHltbForApp(target, null, localName);
       }
       if (preview.status !== "ok") {
         this.setState({ cachedHeader: null });
@@ -828,7 +906,19 @@ class PreviewController {
       if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
       diagnosticsStore.update({ lastError: `fetchGamePreview(${storeAppId}): ${String(err)}` });
       this.setState({ activePreview: { ...placeholder, status: "error" }, cachedHeader: null });
+      if (shortcut && localName) void this.loadHltbForApp(target, null, localName);
     }
+  }
+
+  /** The backend keeps failures for a minute. Retry them now, then reload the open preview. */
+  private async retryAfterReconnect(): Promise<void> {
+    // Clear only after the backend has heard: a lookup in between would get its saved failure.
+    await notifyConnectionRestored().catch(() => undefined);
+    // A second disconnect may already have started a cache-only preview.
+    if (this.state.offline) return;
+    this.clearMemoryCache();
+    const target = this.state.activeTarget;
+    if (target) void this.loadPreviewForApp(target, true);
   }
 
   private attachToSPWindow(spWin: Window): void {
@@ -841,11 +931,7 @@ class PreviewController {
       const offline = spWin.navigator?.onLine === false;
       if (offline === this.state.offline) return;
       this.setState({ offline });
-      if (!offline) {
-        this.clearMemoryCache();
-        const target = this.state.activeTarget;
-        if (target) void this.loadPreviewForApp(target, true);
-      }
+      if (!offline) void this.retryAfterReconnect();
     };
     spWin.addEventListener("offline", syncConnection);
     spWin.addEventListener("online", syncConnection);

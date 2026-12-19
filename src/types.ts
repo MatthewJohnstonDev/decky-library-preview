@@ -35,6 +35,8 @@ export interface PluginSettings {
   showControlHints: boolean;
   maxResolution: TrailerResolution;
   hltbDisplay: HltbDisplayMode;
+  /** Look up non-Steam shortcuts by their library name, which the user may have typed. */
+  hltbNonSteam: boolean;
 }
 
 export const DEFAULT_SETTINGS: PluginSettings = {
@@ -67,6 +69,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   showControlHints: true,
   maxResolution: 480,
   hltbDisplay: "main",
+  hltbNonSteam: false,
 };
 
 export interface TrailerInfo {
@@ -139,7 +142,8 @@ export interface GamePreviewData {
 }
 
 export interface HltbData {
-  status: "ok" | "not_found" | "error";
+  /** "disabled" means the settings don't allow this lookup. */
+  status: "ok" | "not_found" | "error" | "disabled";
   gameName: string | null;
   mainHours: number | null;
   mainExtraHours: number | null;

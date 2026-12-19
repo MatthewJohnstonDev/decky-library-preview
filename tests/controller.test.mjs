@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import { DEFAULT_SETTINGS } from "../src/types.ts";
 
 // Exercise the real controller with a fake Steam window and deterministic timers.
 const hooks = registerHooks({
@@ -78,12 +79,15 @@ async function setup(t, settings = {}) {
   globalThis.appDetailsStore = {
     GetAchievements() { counts.achievements++; return { nAchieved: 1, nTotal: 2 }; },
   };
+  // Like the backend, keep every setting and answer each save with all of them.
+  let stored = { ...settingsStore.getSnapshot() };
   const api = {
-    get_settings: () => ({}),
-    save_settings: patch => patch,
+    get_settings: () => ({ ...stored }),
+    save_settings: patch => ({ ...(stored = { ...stored, ...patch }) }),
     get_preview_details: appId => ({ appId, status: "ok", title: "Game " + appId }),
     get_preview_extra: () => ({}),
     get_header_art: () => null,
+    connection_restored: () => null,
   };
   globalThis.rpc = async (name, ...args) => {
     calls.push([name, ...args]);
@@ -99,6 +103,7 @@ async function setup(t, settings = {}) {
   });
   await settingsStore.init();
   await settingsStore.setPatch({
+    ...DEFAULT_SETTINGS,
     enabled: true, playbackMode: "automatic", hltbDisplay: "off", showAchievements: false, showCompatibilityBadges: false,
     showTriggerPrompt: true, showRecentReviews: true, ...settings,
   });
@@ -174,6 +179,73 @@ test("offline browsing uses cache-only requests and refreshes the active card on
   await flush();
   assert.equal(state().activePreview.title, "Updated");
   assert.equal(state().offline, false);
+});
+
+test("reconnecting retries lookups that failed while offline before reloading the preview", async t => {
+  const { api, calls, events, win, toggle } = await setup(t, { hltbDisplay: "main" });
+  let restored = false;
+  api.connection_restored = () => { restored = true; };
+  // The backend answers from the failures it saved until it hears about the reconnection.
+  api.get_preview_details = appId => restored
+    ? { appId, status: "ok", title: "Back online" } : { appId, status: "error", offline: true };
+  api.get_hltb_time = () => restored ? { status: "ok", mainHours: 5 } : { status: "error" };
+  toggle();
+  await flush();
+  assert.equal(state().activePreview.status, "error");
+  assert.equal(state().activeHltb.status, "error");
+  win.navigator = { onLine: false };
+  events.offline();
+  win.navigator.onLine = true;
+  events.online();
+  await flush();
+  assert.equal(state().activePreview.title, "Back online");
+  assert.equal(state().activeHltb.mainHours, 5);
+  const notice = calls.findIndex(c => c[0] === "connection_restored");
+  assert.ok(notice > 0);
+  assert.ok(calls.slice(notice).some(c => c[0] === "get_preview_details"));
+});
+
+test("an answer received before the backend hears about the reconnection is not kept", async t => {
+  const { api, events, win, toggle } = await setup(t, { hltbDisplay: "main" });
+  const notice = Promise.withResolvers();
+  let restored = false;
+  api.connection_restored = () => notice.promise.then(() => { restored = true; });
+  api.get_hltb_time = () => restored ? { status: "ok", mainHours: 5 } : { status: "not_found" };
+  win.navigator = { onLine: false };
+  events.offline();
+  win.navigator.onLine = true;
+  events.online();
+  // The preview opens while the backend is still handling the reconnection.
+  toggle();
+  await flush();
+  assert.equal(state().activeHltb.status, "not_found");
+  notice.resolve();
+  await flush();
+  assert.equal(state().activeHltb.mainHours, 5);
+});
+
+test("a late reconnect reply leaves an offline preview in progress intact", async t => {
+  const { api, calls, events, win, toggle } = await setup(t);
+  const notice = Promise.withResolvers();
+  const details = Promise.withResolvers();
+  api.connection_restored = () => notice.promise;
+  api.get_preview_details = () => details.promise;
+  win.navigator = { onLine: false };
+  events.offline();
+  win.navigator.onLine = true;
+  events.online();
+  win.navigator.onLine = false;
+  events.offline();
+  toggle();
+  await flush();
+  notice.resolve();
+  await flush();
+  details.resolve({ appId: 42, status: "ok", title: "Cached", cached: true });
+  await flush();
+  assert.equal(state().offline, true);
+  assert.equal(state().activePreview.title, "Cached");
+  assert.deepEqual(calls.filter(c => c[0] === "get_preview_details"),
+    [["get_preview_details", 42, true, true]]);
 });
 
 test("unrelated changes, disabled features and blocked routes avoid unnecessary work", async t => {
@@ -448,6 +520,8 @@ test("a matched Heroic shortcut shows its Steam release without Steam achievemen
   assert.deepEqual(requests.filter(c => c[0] === "get_preview_extra").map(c => c[2]).sort(),
     ["protondb", "recent", "reviews"]);
   assert.ok(requests.every(c => c[1] === 620));
+  // HowLongToBeat gets the Steam release's title, never the shortcut's library name.
+  assert.equal(requests.find(c => c[0] === "get_hltb_time")[2], "Game 620");
   assert.equal(counts.achievements, 0);
   assert.equal(state().activeAchievements, null);
   toggle();
@@ -515,8 +589,70 @@ test("shortcuts without a usable Heroic match stay non-Steam and make no store r
     toggle();
   }
   assert.equal(calls.some(c => /^get_(preview|header)/.test(c[0])), false);
-  // HLTB still matches by name, as it does for any other shortcut.
-  assert.equal(calls.find(c => c[0] === "get_hltb_time")[1], HEROIC);
+  // The name is one the user gave the shortcut, so HowLongToBeat gets it only with permission.
+  assert.equal(calls.some(c => c[0] === "get_hltb_time"), false);
+  await settingsStore.setPatch({ hltbNonSteam: true });
+  delete win.__HEROIC_INTEGRATION__;
+  toggle();
+  await flush();
+  assert.deepEqual(calls.filter(c => c[0] === "get_hltb_time"),
+    [["get_hltb_time", HEROIC, "Game " + HEROIC, false]]);
+});
+
+test("a matched shortcut without a Steam title looks up its library name only with permission", async t => {
+  const { api, calls, card, toggle, win } = await setup(t, { hltbDisplay: "main" });
+  useBridge(win);
+  api.get_hltb_time = () => ({ status: "ok", mainHours: 4 });
+  const lookups = () => calls.filter(c => c[0] === "get_hltb_time");
+  card.appId = HEROIC;
+  const replies = {
+    "not on the store": async appId => ({ appId, status: "not_found", title: null }),
+    "request failed": async () => { throw new Error("backend unavailable"); },
+  };
+  for (const [name, reply] of Object.entries(replies)) {
+    api.get_preview_details = reply;
+    controller.clearMemoryCache();
+    await settingsStore.setPatch({ hltbNonSteam: false });
+    calls.length = 0;
+    toggle();
+    await flush();
+    assert.deepEqual(lookups(), [], name);
+    toggle();
+    await settingsStore.setPatch({ hltbNonSteam: true });
+    toggle();
+    await flush();
+    // The shortcut's own ID, so the backend checks the non-Steam permission again.
+    assert.deepEqual(lookups(), [["get_hltb_time", HEROIC, "Game " + HEROIC, false]], name);
+    assert.equal(state().activeHltb.mainHours, 4, name);
+    toggle();
+  }
+});
+
+test("allowing a HowLongToBeat lookup applies to the preview already open", async t => {
+  const { api, calls, card, toggle } = await setup(t);
+  api.get_hltb_time = () => ({ status: "ok", mainHours: 6 });
+  const lookups = () => calls.filter(c => c[0] === "get_hltb_time");
+  toggle();
+  await flush();
+  assert.deepEqual(lookups(), []);
+  await settingsStore.setPatch({ hltbDisplay: "main" });
+  await flush();
+  assert.deepEqual(lookups(), [["get_hltb_time", 42, "Game 42", false]]);
+  assert.equal(state().activeHltb.mainHours, 6);
+  // Changing how times are shown needs no new lookup.
+  await settingsStore.setPatch({ hltbDisplay: "all" });
+  await flush();
+  assert.equal(lookups().length, 1);
+
+  toggle();
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  assert.equal(lookups().length, 1);
+  await settingsStore.setPatch({ hltbNonSteam: true });
+  await flush();
+  assert.deepEqual(lookups().at(-1), ["get_hltb_time", HEROIC, "Game " + HEROIC, false]);
+  assert.equal(state().activeHltb.mainHours, 6);
 });
 
 test("a Heroic match that becomes available later is used the next time a preview opens", async t => {
@@ -591,6 +727,25 @@ test("normal Steam games never consult the Heroic bridge", async t => {
   assert.equal(state().activePreview.status, "non_steam");
 });
 
+test("a shortcut with a Steam-range ID uses the title-only HowLongToBeat lookup", async t => {
+  const { api, calls, toggle } = await setup(t, { hltbDisplay: "main" });
+  globalThis.appStore.GetAppOverviewByAppID = () => ({
+    display_name: "My Mod", BIsModOrShortcut: () => true,
+  });
+  api.get_hltb_time = () => ({ status: "ok", mainHours: 3 });
+  const lookups = () => calls.filter(c => c[0] === "get_hltb_time");
+  toggle();
+  await flush();
+  assert.deepEqual(lookups(), []);
+  toggle();
+  await settingsStore.setPatch({ hltbNonSteam: true });
+  toggle();
+  await flush();
+  assert.equal(state().activeTarget.appId, 42);
+  assert.deepEqual(lookups(), [["get_hltb_time", 0, "My Mod", false]]);
+  assert.equal(state().activeHltb.mainHours, 3);
+});
+
 test("optional Steam lookups respect settings, cached results and the current game's Deck category", async t => {
   const { api, calls, toggle, card, mutate, advance } = await setup(t, { showRecentReviews: false });
   const slow = Promise.withResolvers();
@@ -620,4 +775,274 @@ test("optional Steam lookups respect settings, cached results and the current ga
   assert.deepEqual(lookups("recent"), [42, 43, 44]);
   assert.deepEqual(state().activePreview.deckNotes, []);
   assert.equal(state().activePreview.recentReviewPercent, 85);
+});
+
+test("HowLongToBeat lookups wait for the saved settings to load", async t => {
+  const { api, calls, card, toggle } = await setup(t, { hltbDisplay: "main" });
+  api.get_hltb_time = () => ({ status: "ok", mainHours: 5 });
+  const lookups = () => calls.filter(c => c[0] === "get_hltb_time");
+  // As just after Steam starts, the preview opens before the saved settings arrive.
+  const loadLater = saved => {
+    const reply = Promise.withResolvers();
+    settingsStore.initialized = false;
+    api.get_settings = () => reply.promise;
+    return () => reply.resolve({ ...settingsStore.getSnapshot(), ...saved });
+  };
+
+  let arrive = loadLater({ hltbDisplay: "off" });
+  toggle();
+  await flush();
+  arrive();
+  await flush();
+  assert.equal(state().settings.hltbDisplay, "off");
+  assert.deepEqual(lookups(), []);
+
+  // Permission to send a shortcut's name can arrive late too.
+  toggle();
+  card.appId = HEROIC;
+  arrive = loadLater({ hltbDisplay: "main", hltbNonSteam: true });
+  toggle();
+  await flush();
+  assert.deepEqual(lookups(), []);
+  arrive();
+  await flush();
+  assert.deepEqual(lookups(), [["get_hltb_time", HEROIC, "Game " + HEROIC, false]]);
+});
+
+test("HowLongToBeat waits for queued saves and looks up only the still-open game", async t => {
+  const { api, calls, toggle, card, mutate, advance } = await setup(t);
+  const firstSave = Promise.withResolvers();
+  const save = api.save_settings;
+  api.save_settings = async patch => {
+    if ("showGenres" in patch) await firstSave.promise;
+    return save(patch);
+  };
+  api.get_hltb_time = () => api.get_settings().hltbDisplay === "off"
+    ? { status: "disabled" } : { status: "ok", mainHours: 5 };
+
+  const first = settingsStore.setPatch({ showGenres: true });
+  await flush();
+  const enable = settingsStore.setPatch({ hltbDisplay: "main" });
+  toggle();
+  await flush();
+  card.appId = 43;
+  mutate(card);
+  advance(180);
+  await flush();
+  const beforeSave = calls.filter(c => c[0] === "get_hltb_time");
+  firstSave.resolve();
+  await Promise.all([first, enable]);
+  await flush();
+  assert.deepEqual(beforeSave, []);
+  assert.deepEqual(calls.filter(c => c[0] === "get_hltb_time"),
+    [["get_hltb_time", 43, "Game 43", false]]);
+  assert.equal(state().activeHltb.mainHours, 5);
+});
+
+test("the open preview waits for the retry that enables HowLongToBeat", async t => {
+  const { api, calls, toggle } = await setup(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const save = api.save_settings;
+  let attempts = 0;
+  api.save_settings = patch => {
+    if (++attempts === 1) throw new Error("Decky restarting");
+    return save(patch);
+  };
+  api.get_hltb_time = () => api.get_settings().hltbDisplay === "off"
+    ? { status: "disabled" } : { status: "ok", mainHours: 5 };
+  toggle();
+  await flush();
+  await settingsStore.setPatch({ hltbDisplay: "main" });
+  await flush();
+  const lookups = () => calls.filter(c => c[0] === "get_hltb_time");
+  assert.deepEqual(lookups(), []);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(attempts, 2);
+  assert.deepEqual(lookups(), [["get_hltb_time", 42, "Game 42", false]]);
+  assert.equal(state().activeHltb.mainHours, 5);
+});
+
+test("browsing during failed saves keeps only the current HowLongToBeat wait", async t => {
+  const { api, calls, card, toggle, mutate, advance } = await setup(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const save = api.save_settings;
+  api.save_settings = () => { throw new Error("Decky unavailable"); };
+  api.get_hltb_time = () => ({ status: "ok", mainHours: 5 });
+  const settle = settingsStore.whenSettled.bind(settingsStore);
+  let waiting = 0;
+  t.mock.method(settingsStore, "whenSettled", async (...args) => {
+    waiting++;
+    try { await settle(...args); } finally { waiting--; }
+  });
+
+  await settingsStore.setPatch({ showGenres: true });
+  toggle();
+  await flush();
+  assert.equal(waiting, 0, "HowLongToBeat is off");
+  await settingsStore.setPatch({ hltbDisplay: "main" });
+  for (let id = 43; id <= 142; id++) {
+    card.appId = id;
+    mutate(card);
+    advance(180);
+    await flush();
+    assert.equal(waiting, 1);
+  }
+  t.mock.timers.tick(2000);
+  await flush();
+  assert.equal(waiting, 1);
+  toggle();
+  await flush();
+  assert.equal(waiting, 0, "closing releases the last wait before the next retry");
+
+  card.appId = 143;
+  mutate(card);
+  toggle();
+  await flush();
+  assert.equal(waiting, 1);
+  api.save_settings = save;
+  t.mock.timers.tick(4000);
+  await flush();
+  assert.equal(waiting, 0);
+  assert.deepEqual(calls.filter(c => c[0] === "get_hltb_time"),
+    [["get_hltb_time", 143, "Game 143", false]]);
+  assert.equal(state().activeHltb.mainHours, 5);
+});
+
+test("stopping the plugin cancels a scheduled settings retry", async t => {
+  const { api } = await setup(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let attempts = 0;
+  api.save_settings = () => { attempts++; throw new Error("Decky restarting"); };
+  await settingsStore.setPatch({ hltbNonSteam: true });
+  controller.stop();
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(attempts, 1);
+});
+
+test("revoking shortcut permission before a retry prevents the pending lookup", async t => {
+  const { api, calls, card, toggle } = await setup(t, { hltbDisplay: "main" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const save = api.save_settings;
+  let attempts = 0;
+  api.save_settings = patch => {
+    if (++attempts === 1) throw new Error("Decky restarting");
+    return save(patch);
+  };
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  await settingsStore.setPatch({ hltbNonSteam: true });
+  await flush();
+  await settingsStore.setPatch({ hltbNonSteam: false });
+  t.mock.timers.tick(30000);
+  await flush();
+  assert.equal(attempts, 2);
+  assert.equal(api.get_settings().hltbNonSteam, false);
+  assert.equal(calls.some(c => c[0] === "get_hltb_time"), false);
+});
+
+test("a disk write failure keeps a shortcut opt-out in effect through the retry", async t => {
+  const { api, calls, card, toggle } = await setup(t, { hltbDisplay: "main", hltbNonSteam: true });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const save = api.save_settings;
+  let attempts = 0;
+  api.save_settings = patch => ++attempts === 1 ? { ...api.get_settings(), saveFailed: true } : save(patch);
+  await settingsStore.setPatch({ hltbNonSteam: false });
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  assert.equal(state().settings.hltbNonSteam, false);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(attempts, 2);
+  assert.equal(api.get_settings().hltbNonSteam, false);
+  assert.equal(calls.some(c => c[0] === "get_hltb_time"), false);
+});
+
+test("optional details wait for queued permissions and follow the current card", async t => {
+  const { api, calls, toggle, card, mutate, advance } = await setup(t, { showRecentReviews: false });
+  const slow = Promise.withResolvers();
+  const save = api.save_settings;
+  api.save_settings = async patch => {
+    if ("showGenres" in patch) await slow.promise;
+    return save(patch);
+  };
+  api.get_preview_extra = (id, kind) => {
+    const saved = api.get_settings();
+    if (kind === "reviews") return { reviewsReady: true, deckCategory: 2 };
+    if (kind === "recent") return saved.showRecentReviews ? { recentReady: true, recentReviewPercent: 91 } : {};
+    if (!saved.showCompatibilityBadges) return {};
+    return kind === "deck" ? { deckReady: true, deckNotes: [] } : { protondbReady: true, protondbTier: "gold" };
+  };
+  const first = settingsStore.setPatch({ showGenres: true });
+  await flush();
+  const enable = settingsStore.setPatch({ showRecentReviews: true, showCompatibilityBadges: true });
+  toggle();
+  await flush();
+  card.appId = 43;
+  mutate(card);
+  advance(180);
+  await flush();
+  const extras = () => calls.filter(c => c[0] === "get_preview_extra" && c[2] !== "reviews");
+  const early = extras();
+  slow.resolve();
+  await Promise.all([first, enable]);
+  await flush();
+  assert.deepEqual(early, []);
+  assert.deepEqual(extras().map(c => c.slice(1)).sort(), [[43, "deck"], [43, "protondb"], [43, "recent"]]);
+  assert.equal(state().activePreview.recentReviewPercent, 91);
+  assert.equal(state().activePreview.protondbTier, "gold");
+  assert.equal(state().activePreview.deckReady, true);
+});
+
+test("switching optional details off again while saving cancels their lookups", async t => {
+  const { calls, toggle } = await setup(t, { showRecentReviews: false });
+  toggle();
+  await flush();
+  await Promise.all([true, false].map(on =>
+    settingsStore.setPatch({ showRecentReviews: on, showCompatibilityBadges: on })
+  ));
+  await flush();
+  assert.deepEqual(calls.filter(c => c[0] === "get_preview_extra").map(c => c[2]), ["reviews"]);
+});
+
+test("offline HowLongToBeat times remain available while unrelated saves keep failing", async t => {
+  const { api, calls, win, events, toggle, card } = await setup(t, { hltbDisplay: "main", hltbNonSteam: true });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  api.save_settings = () => ({ ...api.get_settings(), saveFailed: true });
+  api.get_hltb_time = () => ({ status: "ok", cached: true, mainHours: 5 });
+  await settingsStore.setPatch({ showGenres: true });
+  win.navigator = { onLine: false };
+  events.offline();
+  for (const id of [42, HEROIC]) {
+    card.appId = id;
+    toggle();
+    await flush();
+    assert.equal(state().activeHltb?.mainHours, 5);
+    toggle();
+    t.mock.timers.tick(1000);
+    await flush();
+  }
+  assert.deepEqual(calls.filter(c => c[0] === "get_hltb_time"), [
+    ["get_hltb_time", 42, "Game 42", true],
+    ["get_hltb_time", HEROIC, "Game " + HEROIC, true],
+  ]);
+});
+
+test("a failed shortcut opt-in blocks only shortcut names", async t => {
+  const { api, calls, toggle, card } = await setup(t, { hltbDisplay: "main" });
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  api.save_settings = () => ({ ...api.get_settings(), saveFailed: true });
+  api.get_hltb_time = () => ({ status: "ok", mainHours: 3 });
+  await settingsStore.setPatch({ hltbNonSteam: true });
+  toggle();
+  await flush();
+  assert.equal(state().activeHltb?.mainHours, 3);
+  toggle();
+  card.appId = HEROIC;
+  toggle();
+  await flush();
+  assert.deepEqual(calls.filter(c => c[0] === "get_hltb_time"), [["get_hltb_time", 42, "Game 42", false]]);
 });

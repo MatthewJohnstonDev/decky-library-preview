@@ -775,6 +775,371 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(data)
         self.assertFalse(is_fresh)
 
+    def _save_and_expire(self, app_id: int, data: dict) -> None:
+        self.plugin._write_cache(app_id, {"appId": app_id, "status": "ok", **data}, False)
+        self.plugin._db_conn.execute("UPDATE game_previews SET fetched_at = 0 WHERE app_id = ?", (app_id,))
+
+    async def test_unusable_or_delisted_refresh_keeps_saved_details(self) -> None:
+        replies = {
+            "empty object": {}, "null": None, "list": [],
+            "empty data": {"42": {"success": True, "data": {}}},
+            "no data": {"42": {"success": True}},
+            "another app": {"41": {"success": True, "data": {"name": "Other"}}},
+            "no longer listed": {"42": {"success": False}},
+        }
+        for name, reply in replies.items():
+            with self.subTest(name):
+                self._save_and_expire(42, {"title": "Saved", "shortDescription": "Keep me"})
+                with patch.object(self.plugin, "_fetch_json_sync", return_value=reply) as fetch:
+                    refreshed = await self.plugin.get_preview_details(42, False)
+                    fetch.assert_called_once()
+                self.assertEqual(refreshed["status"], "ok")
+                self.assertTrue(refreshed["stale"])
+                offline = await self.plugin.get_preview_details(42, cache_only=True)
+                self.assertEqual(offline["shortDescription"], "Keep me")
+
+        # Without saved details, an unusable reply is retried soon instead of meaning "not on the store".
+        with patch.object(self.plugin, "_fetch_json_sync", return_value={}):
+            self.assertEqual((await self.plugin.get_preview_details(43))["status"], "error")
+        with patch.object(self.plugin, "_fetch_json_sync", return_value={"44": {"success": False}}):
+            self.assertEqual((await self.plugin.get_preview_details(44))["status"], "not_found")
+
+    async def test_delisted_app_keeps_saved_details_without_asking_steam_each_time(self) -> None:
+        self._save_and_expire(42, {"title": "Saved", "shortDescription": "Keep me"})
+        with patch.object(self.plugin, "_fetch_json_sync", return_value={"42": {"success": False}}) as fetch:
+            for _ in range(3):
+                self.assertEqual((await self.plugin.get_preview_details(42, False))["title"], "Saved")
+            fetch.assert_called_once()
+            # After the error cooldown Steam is asked again, and the saved details still stay.
+            self.plugin._db_conn.execute(
+                "UPDATE game_previews SET fetched_at = fetched_at - ? WHERE app_id = 42",
+                (main.ERROR_CACHE_TTL_SECONDS + 1,),
+            )
+            self.assertEqual((await self.plugin.get_preview_details(42, False))["shortDescription"], "Keep me")
+            self.assertEqual(fetch.call_count, 2)
+
+    async def test_new_details_keep_saved_extras_until_their_lookups_succeed(self) -> None:
+        notes = [{"type": 3, "token": "#SteamDeckVerified_TestResult_InterfaceTextIsNotLegible"}]
+        self._save_and_expire(42, {
+            "title": "Old", "reviewScoreDesc": "Very Positive", "reviewPercent": 88, "totalReviews": 100,
+            "deckCategory": 2, "protondbTier": "gold", "recentReviewPercent": 70, "recentReviewTotal": 10,
+            "deckNotes": notes, "reviewsReady": True, "protondbReady": True, "recentReady": True, "deckReady": True,
+        })
+
+        def fetch(url):
+            if "appdetails" in url:
+                return {"42": {"success": True, "data": {"name": "New"}}}
+            raise OSError("offline")
+
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=fetch):
+            fresh = await self.plugin.get_preview_details(42, False)
+            self.assertEqual(fresh["title"], "New")
+            for kind in main.EXTRA_FIELDS:
+                # Each one is looked up again, and the lookup fails.
+                self.assertFalse(fresh[kind + "Ready"])
+                self.assertEqual(await self.plugin.get_preview_extra(42, kind), {})
+
+        offline = await self.plugin.get_preview_details(42, cache_only=True)
+        self.assertEqual(offline["title"], "New")
+        self.assertEqual(
+            [offline[key] for key in ("reviewScoreDesc", "reviewPercent", "totalReviews", "deckCategory",
+                                      "protondbTier", "recentReviewPercent", "recentReviewTotal", "deckNotes")],
+            ["Very Positive", 88, 100, 2, "gold", 70, 10, notes],
+        )
+
+        reviews = {"response": {"store_items": [{"appid": 42, "platforms": {"steam_deck_compat_category": 3},
+                                                  "reviews": {"summary_filtered": {
+                                                      "review_count": 50, "percent_positive": 96,
+                                                      "review_score_label": "Overwhelmingly Positive"}}}]}}
+        with patch.object(self.plugin, "_fetch_store_browse_reviews_sync", return_value=reviews):
+            self.assertEqual((await self.plugin.get_preview_extra(42, "reviews"))["reviewPercent"], 96)
+        current = await self.plugin.get_preview_details(42)
+        self.assertTrue(current["reviewsReady"])
+        self.assertEqual((current["reviewPercent"], current["deckCategory"]), (96, 3))
+
+    async def test_zero_percent_reviews_survive_failed_refresh(self) -> None:
+        self._save_and_expire(42, {
+            "reviewPercent": 0, "totalReviews": 12, "reviewScoreDesc": "Negative",
+            "recentReviewPercent": 0, "recentReviewTotal": 3,
+        })
+        details = {"42": {"success": True, "data": {"name": "New"}}}
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=[details, OSError(), OSError()]):
+            self.assertEqual((await self.plugin.get_preview_details(42, False))["title"], "New")
+            for kind in ("reviews", "recent"):
+                self.assertEqual(await self.plugin.get_preview_extra(42, kind), {})
+
+        saved = await self.plugin.get_preview_details(42, cache_only=True)
+        self.assertEqual((saved["reviewPercent"], saved["totalReviews"]), (0, 12))
+        self.assertEqual((saved["recentReviewPercent"], saved["recentReviewTotal"]), (0, 3))
+
+    async def test_failed_store_item_preserves_saved_ratings_until_retry(self) -> None:
+        ratings = {"reviewScoreDesc": "Very Positive", "reviewPercent": 88,
+                   "totalReviews": 100, "deckCategory": 2}
+        self._save_and_expire(42, {"title": "Saved", **ratings, "reviewsReady": True})
+        details = {"42": {"success": True, "data": {"name": "Game"}}}
+        with patch.object(self.plugin, "_fetch_json_sync", return_value=details):
+            await self.plugin.get_preview_details(42, False)
+
+        # GetItems can echo the requested ID even when the item failed with Access Denied.
+        denied = {"response": {"store_items": [{"id": 42, "appid": 0, "success": 15}]}}
+        success = {"response": {"store_items": [{"id": 42, "success": 1, "reviews": {
+            "summary_filtered": {"review_count": 125, "percent_positive": 90}}}]}}
+        with patch.object(self.plugin, "_fetch_store_browse_reviews_sync", side_effect=[denied, success]):
+            self.assertEqual(await self.plugin.get_preview_extra(42, "reviews"), {})
+            cached = await self.plugin.get_preview_details(42, cache_only=True)
+            self.assertFalse(cached["reviewsReady"])
+            self.assertEqual({key: cached[key] for key in ratings}, ratings)
+            updated = await self.plugin.get_preview_extra(42, "reviews")
+            self.assertTrue(updated["reviewsReady"])
+            self.assertEqual(updated["reviewPercent"], 90)
+
+    async def test_extras_ignore_empty_replies_and_replies_for_other_apps(self) -> None:
+        self.plugin._write_cache(52, {"appId": 52, "status": "ok", "title": "Game"}, False)
+        other_app = {"response": {"store_items": [{"appid": 53, "id": 53, "reviews": {"summary_filtered": {
+            "review_count": 100, "percent_positive": 88, "review_score_label": "Very Positive"}}}]}}
+        self.assertIsNone(main.parse_store_ratings(52, other_app)["reviewPercent"])
+        for reply in ({}, None, {"response": {}}, {"response": {"store_items": []}}, other_app):
+            with patch.object(self.plugin, "_fetch_store_browse_reviews_sync", return_value=reply):
+                self.assertEqual(await self.plugin.get_preview_extra(52, "reviews"), {})
+        for reply in ({}, None, {"reports": 0}):
+            with patch.object(self.plugin, "_fetch_protondb_sync", return_value=reply):
+                self.assertEqual(await self.plugin.get_preview_extra(52, "protondb"), {})
+        saved = await self.plugin.get_preview_details(52)
+        self.assertFalse(saved["reviewsReady"])
+        self.assertFalse(saved["protondbReady"])
+
+        # A reply about the app counts even when it has no reviews or tier yet.
+        with patch.object(self.plugin, "_fetch_store_browse_reviews_sync",
+                          return_value={"response": {"store_items": [{"id": 52}]}}):
+            self.assertTrue((await self.plugin.get_preview_extra(52, "reviews"))["reviewsReady"])
+        with patch.object(self.plugin, "_fetch_protondb_sync", return_value={"tier": "pending"}):
+            self.assertEqual(await self.plugin.get_preview_extra(52, "protondb"),
+                             {"protondbTier": None, "protondbReady": True})
+
+    async def test_failed_settings_write_keeps_the_previous_file(self) -> None:
+        await self.plugin.save_settings({"reduceMotion": True})
+        settings_file = self.plugin.settings_file
+        settings_file.chmod(0o640)
+        before = settings_file.read_bytes()
+        with patch.object(main.json, "dump", side_effect=OSError("disk full")):
+            returned = await self.plugin.save_settings({"showGenres": True})
+        self.assertFalse(returned["showGenres"])
+        self.assertTrue(returned["saveFailed"])
+        self.assertEqual(settings_file.read_bytes(), before)
+        self.assertTrue(self.plugin._load_settings_from_disk()["reduceMotion"])
+        self.assertEqual(list(settings_file.parent.iterdir()), [settings_file])
+
+        # A malformed value is refused without an exception reaching the frontend.
+        self.assertEqual((await self.plugin.save_settings({"splitWidth": "wide"}))["splitWidth"], 380)
+        saved = await self.plugin.save_settings({"showGenres": True})
+        self.assertTrue(saved["showGenres"])
+        self.assertTrue(saved["reduceMotion"])
+        self.assertEqual(settings_file.stat().st_mode & 0o777, 0o640)
+        self.assertEqual(list(settings_file.parent.iterdir()), [settings_file])
+
+    async def test_failed_opt_out_blocks_lookups_until_saved(self) -> None:
+        await self.plugin.save_settings({"hltbNonSteam": True})
+        for change, app_id in (({"hltbNonSteam": False}, 3012345678), ({"hltbDisplay": "off"}, 42)):
+            with patch.object(main, "write_json_atomic", side_effect=OSError("disk full")):
+                failed = await self.plugin.save_settings(change)
+            with patch.object(self.plugin, "_query_hltb_sync") as query:
+                self.assertEqual((await self.plugin.get_hltb_time(app_id, "Sample"))["status"], "disabled")
+                query.assert_not_called()
+            self.assertTrue(failed["saveFailed"])
+            self.assertNotIn("saveFailed", await self.plugin.save_settings(change))
+            self.assertEqual(self.plugin._load_settings_from_disk(), await self.plugin.get_settings())
+
+    async def test_reconnecting_retries_failed_lookups_but_keeps_rate_limits(self) -> None:
+        details = {"61": {"success": True, "data": {"name": "Back online"}}}
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=[OSError("offline"), details]) as fetch:
+            self.assertTrue((await self.plugin.get_preview_details(61))["offline"])
+            self.assertEqual((await self.plugin.get_preview_details(61))["status"], "error")
+            self.assertEqual(fetch.call_count, 1)
+            await self.plugin.connection_restored()
+            self.assertEqual((await self.plugin.get_preview_details(61))["title"], "Back online")
+            self.assertEqual(fetch.call_count, 2)
+
+        found = {"data": [{"game_name": "Sample", "comp_main": 36000}]}
+        with (
+            patch.object(self.plugin, "_discover_hltb_config_sync", return_value=("https://example.invalid", None)),
+            patch.object(self.plugin, "_post_json_sync", side_effect=[OSError("offline"), found]) as post,
+        ):
+            for _ in range(2):
+                self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["status"], "error")
+            self.assertEqual(post.call_count, 1)
+            await self.plugin.connection_restored()
+            self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["mainHours"], 10.0)
+
+        # Steam's cooldown after HTTP 429 still applies.
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=main.RateLimitError()) as fetch:
+            self.assertEqual((await self.plugin.get_preview_details(62))["status"], "rate_limited")
+            await self.plugin.connection_restored()
+            self.assertEqual((await self.plugin.get_preview_details(63))["status"], "rate_limited")
+            fetch.assert_called_once()
+
+    async def test_reconnect_retries_pending_lookups_and_ignores_late_failures(self) -> None:
+        await self._check_late_lookup_results(OSError("offline"), OSError("offline"))
+
+    async def test_reconnect_ignores_late_misses_with_and_without_saved_data(self) -> None:
+        for saved in (False, True):
+            with self.subTest(saved=saved):
+                await self.plugin.clear_cache()
+                if saved:
+                    self._save_and_expire(42, {"title": "Old"})
+                    old = main.parse_hltb_entry({"game_name": "Sample", "comp_main": 7200})
+                    self.plugin._write_hltb_cache("42:sample", old, False)
+                    self.plugin._db_conn.execute("UPDATE hltb_cache SET fetched_at = 0")
+                await self._check_late_lookup_results({"42": {"success": False}}, main.parse_hltb_entry(None))
+
+    async def _check_late_lookup_results(self, steam_reply, hltb_reply) -> None:
+        steam_started, hltb_started, release = threading.Event(), threading.Event(), threading.Event()
+
+        def fail_first(started, reply, late):
+            def fetch(*args):
+                if started.is_set():
+                    return reply
+                started.set()
+                release.wait(5)
+                if isinstance(late, Exception):
+                    raise late
+                return late
+            return fetch
+
+        def lookups():
+            return asyncio.gather(self.plugin.get_preview_details(42, False), self.plugin.get_hltb_time(42, "Sample"))
+
+        details = {"42": {"success": True, "data": {"name": "Sample"}}}
+        times = main.parse_hltb_entry({"game_name": "Sample", "comp_main": 3600})
+        with (
+            patch.object(self.plugin, "_fetch_json_sync", side_effect=fail_first(steam_started, details, steam_reply)) as steam,
+            patch.object(self.plugin, "_query_hltb_sync", side_effect=fail_first(hltb_started, times, hltb_reply)) as hltb,
+        ):
+            original = lookups()
+            try:
+                for started in (steam_started, hltb_started):
+                    self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                await self.plugin.connection_restored()
+                # Both new lookups must finish while the old requests are still blocked.
+                refreshed = await asyncio.wait_for(lookups(), timeout=2)
+                self.assertEqual([r["status"] for r in refreshed], ["ok", "ok"])
+            finally:
+                release.set()
+                await original
+
+            cached = await lookups()
+            self.assertEqual([r["status"] for r in cached], ["ok", "ok"])
+            self.assertEqual((cached[0]["title"], cached[1]["mainHours"]), ("Sample", 1.0))
+            self.assertTrue(all(r["cached"] for r in cached))
+            self.assertEqual((steam.call_count, hltb.call_count), (2, 2))
+
+
+    async def test_reconnect_keeps_newer_protondb_rating(self) -> None:
+        self.plugin._write_cache(42, {"appId": 42, "status": "ok"}, False)
+        started, release = threading.Event(), threading.Event()
+
+        def fetch(app_id):
+            if started.is_set():
+                return {"tier": "gold"}
+            started.set()
+            release.wait(5)
+            return {"tier": "silver"}
+
+        with patch.object(self.plugin, "_fetch_protondb_sync", side_effect=fetch):
+            first = asyncio.create_task(self.plugin.get_preview_extra(42, "protondb"))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                await self.plugin.connection_restored()
+                newer = await self.plugin.get_preview_extra(42, "protondb")
+            finally:
+                release.set()
+                earlier = await first
+            self.assertEqual(earlier, newer)
+            cached = await self.plugin.get_preview_details(42, cache_only=True)
+            self.assertEqual(cached["protondbTier"], "gold")
+
+    async def test_reconnect_prefers_newer_success_over_late_success(self) -> None:
+        await self._check_late_lookup_results(
+            {"42": {"success": True, "data": {"name": "Earlier"}}},
+            main.parse_hltb_entry({"game_name": "Sample", "comp_main": 7200}),
+        )
+
+    async def test_reconnect_failure_keeps_success_saved_while_retry_was_running(self) -> None:
+        for miss in (False, True):
+            with self.subTest(miss=miss):
+                await self.plugin.clear_cache()
+                started = [threading.Event() for _ in range(4)]
+                release = [threading.Event(), threading.Event()]
+
+                def fetch(first, success, missing):
+                    def run(*args):
+                        retry = int(started[first].is_set())
+                        started[first + retry].set()
+                        release[retry].wait(5)
+                        if not retry:
+                            return success
+                        if miss:
+                            return missing
+                        raise OSError("offline")
+                    return run
+
+                def lookups():
+                    return asyncio.gather(self.plugin.get_preview_details(42, False),
+                                          self.plugin.get_hltb_time(42, "Sample"))
+
+                steam = fetch(0, {"42": {"success": True, "data": {"name": "Sample"}}},
+                              {"42": {"success": False}})
+                times = fetch(2, main.parse_hltb_entry({"comp_main": 3600}), main.parse_hltb_entry(None))
+                with (patch.object(self.plugin, "_fetch_json_sync", side_effect=steam),
+                      patch.object(self.plugin, "_query_hltb_sync", side_effect=times)):
+                    pending = []
+                    try:
+                        for index in range(2):
+                            if index:
+                                await self.plugin.connection_restored()
+                            pending.append(lookups())
+                            for event in (started[index], started[index + 2]):
+                                self.assertTrue(await asyncio.to_thread(event.wait, 2))
+                        release[0].set()
+                        await pending[0]
+                    finally:
+                        for event in release:
+                            event.set()
+                        await asyncio.gather(*pending)
+                    for preview, hltb in (pending[1].result(), await lookups()):
+                        self.assertEqual((preview["title"], hltb["mainHours"]), ("Sample", 1.0))
+
+    async def test_reconnect_keeps_results_of_requests_already_running(self) -> None:
+        started, release = threading.Event(), threading.Event()
+        details = {"42": {"success": True, "data": {"name": "Sample"}}}
+        protondb = {"tier": "gold"}
+
+        def fetch(url):
+            if "appdetails" in url:
+                started.set()
+                release.wait(5)
+                return details
+            return protondb
+
+        with (
+            patch.object(self.plugin, "_fetch_json_sync", side_effect=fetch),
+            patch.object(self.plugin, "_fetch_protondb_sync", return_value=protondb),
+            patch.object(self.plugin, "_fetch_store_browse_reviews_sync", side_effect=OSError("offline")),
+        ):
+            task = asyncio.create_task(self.plugin.get_game_preview(42))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                # The network flapping (offline, then online) must not throw the answer away.
+                await self.plugin.connection_restored()
+            finally:
+                release.set()
+            result = await task
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["protondbTier"], "gold")
+        cached = await self.plugin.get_preview_details(42, cache_only=True)
+        self.assertEqual(cached["title"], "Sample")
+        self.assertTrue(cached["cached"])
+        self.assertTrue(cached["protondbReady"])
+
 
 class TestHltbSupport(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self) -> None:
@@ -868,6 +1233,146 @@ class TestHltbSupport(unittest.IsolatedAsyncioTestCase):
         await self.plugin.clear_cache()
         stats = await self.plugin.get_cache_stats()
         self.assertEqual(stats["entries"], 0)
+
+    async def test_saved_times_survive_empty_or_unusable_results(self) -> None:
+        found = {"data": [{"game_name": "Sample", "comp_main": 36000}]}
+        with (
+            patch.object(self.plugin, "_discover_hltb_config_sync", return_value=("https://example.invalid", None)),
+            patch.object(self.plugin, "_post_json_sync", side_effect=[found, {"data": []}, {}, None]) as post,
+        ):
+            self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["mainHours"], 10.0)
+            for _ in range(3):
+                self.plugin._db_conn.execute("UPDATE hltb_cache SET fetched_at = 0")
+                self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["mainHours"], 10.0)
+            self.assertEqual(post.call_count, 4)
+        self.assertEqual((await self.plugin.get_hltb_time(60, "Sample", True))["mainHours"], 10.0)
+
+    async def test_repeated_hltb_failures_restart_the_one_minute_cooldown(self) -> None:
+        with patch.object(self.plugin, "_query_hltb_sync", side_effect=OSError("offline")) as query:
+            self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["status"], "error")
+            await self.plugin.connection_restored()
+            for _ in range(2):
+                self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["status"], "error")
+            self.assertEqual(query.call_count, 2)
+            self.plugin._db_conn.execute("UPDATE hltb_cache SET fetched_at = fetched_at - 61")
+            for _ in range(2):
+                self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["status"], "error")
+            self.assertEqual(query.call_count, 3)
+
+    async def test_missed_search_keeps_saved_times_without_searching_each_time(self) -> None:
+        found = main.parse_hltb_entry({"game_name": "Sample", "comp_main": 36000})
+        with patch.object(self.plugin, "_query_hltb_sync", side_effect=[found, main.parse_hltb_entry(None)]) as query:
+            self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["mainHours"], 10.0)
+            self.plugin._db_conn.execute("UPDATE hltb_cache SET fetched_at = 0")
+            for _ in range(3):
+                self.assertEqual((await self.plugin.get_hltb_time(60, "Sample"))["mainHours"], 10.0)
+            self.assertEqual(query.call_count, 2)
+
+    async def test_lookups_waiting_for_a_slot(self) -> None:
+        found = main.parse_hltb_entry({"game_name": "Sample", "comp_main": 3600})
+        with patch.object(self.plugin, "_query_hltb_sync", return_value=found):
+            for action, status in ((self.plugin.connection_restored, "ok"), (self.plugin.clear_cache, "error")):
+                with self.subTest(action.__name__):
+                    async with self.plugin._hltb_slots, self.plugin._hltb_slots:
+                        task = asyncio.create_task(self.plugin.get_hltb_time(61, "Sample"))
+                        await asyncio.sleep(0)
+                        await asyncio.sleep(0)
+                        self.assertTrue(self.plugin._hltb_inflight)
+                        await action()
+                    # A reconnect lets the lookup finish. After Clear Cache the frontend gets an answer
+                    # it does not keep, never a "not_found" that would hide the time all session.
+                    self.assertEqual((await task)["status"], status)
+                    await self.plugin.clear_cache()
+
+    async def test_queued_hltb_lookups_respect_opt_out(self) -> None:
+        await self.plugin.save_settings({"hltbNonSteam": True})
+        with patch.object(self.plugin, "_query_hltb_sync", return_value=main.parse_hltb_entry(None)) as query:
+            for app_id, setting in ((3012345678, {"hltbNonSteam": False}), (620, {"hltbDisplay": "off"})):
+                with self.subTest(setting):
+                    async with self.plugin._hltb_slots, self.plugin._hltb_slots:
+                        task = asyncio.create_task(self.plugin.get_hltb_time(app_id, "Sample"))
+                        await asyncio.sleep(0)  # Let get_hltb_time create the shared request.
+                        await asyncio.sleep(0)  # Let the shared request reach the busy slots.
+                        self.assertTrue(self.plugin._hltb_inflight)
+                        await self.plugin.save_settings(setting)
+                    self.assertEqual((await task)["status"], "disabled")
+                    query.assert_not_called()
+        self.assertEqual((await self.plugin.get_cache_stats())["entries"], 0)
+
+    async def test_hltb_opt_out_applies_before_the_disk_write_finishes(self) -> None:
+        for app_id, change in ((3012345678, {"hltbNonSteam": False}), (620, {"hltbDisplay": "off"})):
+            with self.subTest(app_id=app_id):
+                await self.plugin.save_settings({"hltbNonSteam": True, "hltbDisplay": "main"})
+                # Simulate a search worker reaching its final permission check during the write.
+                with (
+                    patch.object(self.plugin, "_discover_hltb_config_sync", return_value=("https://example.invalid", None)),
+                    patch.object(self.plugin, "_post_json_sync", return_value={"data": []}) as post,
+                    patch.object(main, "write_json_atomic",
+                                 side_effect=lambda *_: self.plugin._query_hltb_sync(app_id, "Sample")),
+                ):
+                    await self.plugin.save_settings(change)
+                    post.assert_not_called()
+
+    async def test_opt_out_during_hltb_setup_prevents_sending_the_title(self) -> None:
+        # Ordinary shortcuts keep their high IDs. Mods with Steam-range IDs use title-only searches.
+        for app_id in (3012345678, 0):
+            with self.subTest(app_id=app_id):
+                await self._check_opt_out_during_hltb_setup(app_id)
+
+    async def _check_opt_out_during_hltb_setup(self, app_id: int) -> None:
+        started, release = threading.Event(), threading.Event()
+
+        def discover():
+            started.set()
+            release.wait(5)
+            return "https://example.invalid", None
+
+        await self.plugin.save_settings({"hltbNonSteam": True})
+        with (
+            patch.object(self.plugin, "_discover_hltb_config_sync", side_effect=discover),
+            patch.object(self.plugin, "_post_json_sync", return_value={"data": []}) as post,
+        ):
+            task = asyncio.create_task(self.plugin.get_hltb_time(app_id, "My Shortcut"))
+            try:
+                self.assertTrue(await asyncio.to_thread(started.wait, 2))
+                await self.plugin.save_settings({"hltbNonSteam": False})
+            finally:
+                release.set()
+            self.assertEqual((await task)["status"], "disabled")
+            post.assert_not_called()
+        self.assertEqual((await self.plugin.get_cache_stats())["entries"], 0)
+
+    async def test_non_steam_names_are_sent_only_when_allowed(self) -> None:
+        shortcut = 3012345678
+        self.assertFalse((await self.plugin.get_settings())["hltbNonSteam"])
+        result = main.parse_hltb_entry({"game_name": "Sample", "comp_main": 3600})
+        with patch.object(self.plugin, "_query_hltb_sync", return_value=result) as query:
+            for app_id in (shortcut, 0, -1):
+                self.assertEqual((await self.plugin.get_hltb_time(app_id, "My Shortcut"))["status"], "disabled")
+            self.assertEqual((await self.plugin.get_hltb_time(shortcut, "My Shortcut", True))["status"], "disabled")
+            query.assert_not_called()
+            self.assertTrue((await self.plugin.save_settings({"hltbNonSteam": 1}))["hltbNonSteam"])
+            self.assertEqual((await self.plugin.get_hltb_time(shortcut, "My Shortcut"))["status"], "ok")
+            query.assert_called_once()
+            # "Off" applies even to a request sent before the frontend loaded the settings.
+            await self.plugin.save_settings({"hltbDisplay": "off"})
+            self.assertEqual((await self.plugin.get_hltb_time(620, "Portal 2"))["status"], "disabled")
+            query.assert_called_once()
+
+        await self.plugin.save_settings({"hltbDisplay": "main"})
+        with (
+            patch.object(self.plugin, "_query_hltb_sync", side_effect=OSError("offline")),
+            self.assertLogs("decky_test", level="INFO") as logs,
+        ):
+            await self.plugin.get_hltb_time(shortcut, "Private Shortcut Name")
+            await self.plugin.get_hltb_time(0, "Private Shortcut Name")
+            await self.plugin.get_hltb_time(0, "Another Private Name")
+        self.assertIn(f"app {shortcut}", logs.output[-3])
+        # Title-only lookups are told apart by a hash, never by the name or a shared "app 0".
+        title_logs = logs.output[-2:]
+        self.assertTrue(all("title lookup " in line for line in title_logs))
+        self.assertNotEqual(*(line.split("title lookup ")[1][:8] for line in title_logs))
+        self.assertNotIn("Private", "\n".join(logs.output))
 
 
 if __name__ == "__main__":
