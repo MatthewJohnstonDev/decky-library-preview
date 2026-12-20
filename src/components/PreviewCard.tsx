@@ -1,7 +1,5 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
-import { FaCloud, FaGamepad, FaHandshake, FaTrophy, FaUsers, FaTv } from "react-icons/fa";
+import React from "react";
 import type {
-  AchievementProgress,
   CardTarget,
   GamePreviewData,
   HltbData,
@@ -10,29 +8,30 @@ import type {
   ViewportSize,
 } from "../types";
 import { mediaState } from "../utils/media";
-import { activityLabel, deckReasons, detailCapacity, gameFeatures, releaseLabel } from "../utils/gameDetails";
 import { computeSplitInspectorPosition, inspectorScale } from "../utils/positioning";
 import {
   formatHltbDisplay,
-  formatLibraryStatusLabel,
-  formatReviewCount,
   getDeckBadgeInfo,
   getProtonDbBadgeInfo,
   getReviewSentiment,
   getShortcutLabel,
+  MEDIA_KEY,
+  MUTE_KEY,
+  PREVIEW_KEY,
 } from "../utils/reviewHelpers";
 import type { FooterHintsSlot } from "../utils/splitHost";
-import { AutoScrollDescription } from "./AutoScrollDescription";
+import { AutoScrollDetails } from "./AutoScrollDetails";
+import { ShortcutButton } from "./ShortcutButton";
 import { TrailerPlayer } from "./TrailerPlayer";
 
 interface PreviewCardProps {
   target: CardTarget;
+  keyboardActive: boolean;
   storeAppId: number | null;
   viewport: ViewportSize;
   preview: GamePreviewData | null;
   localOverview: LocalAppOverview | null;
   hltb: HltbData | null;
-  achievements?: AchievementProgress | null;
   trailerMutedOverride?: boolean | null;
   mediaCycleIndex?: number;
   deferTrailer?: boolean;
@@ -47,12 +46,12 @@ interface PreviewCardProps {
 
 export const PreviewCard: React.FC<PreviewCardProps> = ({
   target,
+  keyboardActive,
   storeAppId,
   viewport,
   preview,
   localOverview,
   hltb,
-  achievements,
   trailerMutedOverride,
   mediaCycleIndex = 0,
   deferTrailer = false,
@@ -67,25 +66,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   const pos = computeSplitInspectorPosition(viewport, {
     splitWidth: settings.splitWidth,
     autoWidth: settings.autoWidth,
+    autoWidthPercent: settings.autoWidthPercent,
+    autoWidthMax: settings.autoWidthMax,
     topSafeMargin: chromeHeaderHeight,
     bottomSafeMargin: chromeFooterHeight,
   });
 
   const scale = inspectorScale(pos.width, pos.height);
   const density = pos.height < 540 ? " dlp-compact" : pos.height < pos.width * 1.4 ? " dlp-wide" : "";
-  const detailsRef = useRef<HTMLDivElement>(null);
-  const [detailsHeight, setDetailsHeight] = useState(0);
-  useLayoutEffect(() => {
-    const el = detailsRef.current;
-    if (!el) return;
-    const measure = () => setDetailsHeight(el.clientHeight);
-    measure();
-    const Observer = el.ownerDocument.defaultView?.ResizeObserver;
-    if (!Observer) return;
-    const observer = new Observer(measure);
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [pos.width, pos.height, target.appId]);
 
   const isLoading = preview === null || preview.status === "loading";
   const isNonSteam = storeAppId === null;
@@ -135,11 +123,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     effectiveReviewPercent,
     effectiveReviewDesc
   );
-  const reviewCountLabel = formatReviewCount(preview?.totalReviews ?? 0);
   const hltbLabel = formatHltbDisplay(hltb, settings.hltbDisplay);
-  const libraryStatusLabel = settings.showLibraryStatus
-    ? formatLibraryStatusLabel(localOverview, true)
-    : null;
   const effectiveDeckCategory =
     preview?.deckCategory || localOverview?.deckCategory || 0;
   const deckBadge = settings.showCompatibilityBadges
@@ -150,9 +134,9 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
       ? getProtonDbBadgeInfo(preview?.protondbTier)
       : null;
   const effectiveMuted = trailerMutedOverride ?? settings.muteTrailer;
-  const muteShortcutLabel = getShortcutLabel(media.mute);
-  const toggleShortcutLabel = getShortcutLabel(settings.toggleShortcut);
-  const mediaCycleShortcutLabel = getShortcutLabel(media.cycle);
+  const toggleShortcutLabel = getShortcutLabel(settings.toggleShortcut, keyboardActive ? PREVIEW_KEY : undefined);
+  const muteShortcutLabel = getShortcutLabel(media.mute, keyboardActive ? MUTE_KEY : undefined);
+  const mediaCycleShortcutLabel = getShortcutLabel(media.cycle, keyboardActive ? MEDIA_KEY : undefined);
 
   let metacriticClass = "dlp-metacritic";
   if (
@@ -184,115 +168,109 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     }
   }
 
-  const statItems: React.ReactNode[] = [];
-
-  if (isNonSteam) {
-    statItems.push(
-      <span key="nonsteam" className="dlp-review-text dlp-review-neutral">
-        Non-Steam Game
-      </span>
-    );
-  } else if (effectiveReviewDesc) {
-    statItems.push(
-      <span key="reviews" className={`dlp-review-text dlp-review-${sentiment}`}>
-        <span>{effectiveReviewDesc}</span>
-        {effectiveReviewPercent !== null && (
-          <span>{effectiveReviewPercent}%</span>
-        )}
-        {reviewCountLabel && (
-          <span className="dlp-review-count">({reviewCountLabel})</span>
-        )}
-      </span>
-    );
-  } else if (preview?.reviewsReady) {
-    statItems.push(
-      <span key="noreviews" className="dlp-review-text dlp-review-neutral">
-        No Steam Reviews
-      </span>
-    );
-  }
-
-  if (
-    settings.showMetacritic &&
-    preview?.metacriticScore !== null &&
-    preview?.metacriticScore !== undefined
-  ) {
-    statItems.push(
-      <span key="mc" className={metacriticClass} title="Metacritic">
-        MC {preview.metacriticScore}
-      </span>
-    );
-  }
-
-  const developer = preview?.developers?.[0];
-  const release = releaseLabel(preview, localOverview);
-  const publisher = settings.showPublisher && preview?.publishers?.join(", ");
-  const activity = settings.showLibraryStatus && activityLabel(localOverview);
-  const features = gameFeatures(preview, localOverview);
-  const reasons = deckBadge && (effectiveDeckCategory === 1 || effectiveDeckCategory === 2)
-    ? deckReasons(preview?.deckNotes) : [];
   const recent = settings.showRecentReviews && !isNonSteam ? preview?.recentReviewPercent : null;
+  const metacritic = settings.showMetacritic ? preview?.metacriticScore ?? null : null;
 
   const renderHintsInFooterBar = Boolean(
     settings.showControlHints && footerHintsSlot
   );
   const descriptionText = preview?.shortDescription || fallbackNotice;
-  const hasFooterBarHints = Boolean(muteShortcutLabel || mediaCycleShortcutLabel || toggleShortcutLabel);
-  const showAchievementsRow = Boolean(
-    settings.showAchievements &&
-      !isNonSteam &&
-      achievements &&
-      achievements.total > 0
-  );
   const showInCardHints = Boolean(
-    settings.showControlHints && !renderHintsInFooterBar
+    settings.showControlHints && !renderHintsInFooterBar && !menuOpen
   );
 
-  const capacity = detailCapacity(detailsHeight, scale, settings.showDescription && Boolean(descriptionText || isLoading));
-  const rows: React.ReactElement[] = [];
-  const addReason = (reason: string, index: number) => rows.push(
-    <div className="dlp-detail dlp-deck-note" key={reason}>
-      {index === 0 ? <strong>{deckBadge?.label} · </strong> : "• "}{reason}
-    </div>
-  );
+  // One labelled row per kind of information, so related facts stay together.
+  const facts: { key: string; label: string; value: React.ReactNode }[] = [];
 
-  // Keep the highest priority rows that fit. CSS groups the selected
-  // review scores and Deck notes even when their priorities differ.
-  if (reasons.length) addReason(reasons[0], 0);
-  if (activity) rows.push(<div className="dlp-detail" key="activity">{activity}</div>);
-  if (settings.showFeatures && Object.values(features).some(Boolean)) {
-    rows.push(
-      <div className="dlp-detail dlp-features" key="features">
-        {features.controller && (
-          <span><FaGamepad aria-label="Controller support" /> {features.controller === "full" ? "Full" : "Partial"}</span>
-        )}
-        {features.multiplayer && <FaUsers aria-label="Multiplayer" title="Multiplayer" />}
-        {features.coOp && <span><FaHandshake aria-hidden="true" /> Co-op</span>}
-        {features.cloud && <FaCloud aria-label="Steam Cloud" title="Steam Cloud" />}
-        {features.remote && <FaTv aria-label="Remote Play Together" title="Remote Play Together" />}
-        {features.dlc > 0 && <span>{features.dlc} DLC</span>}
-      </div>
-    );
+  const reviewLine = effectiveReviewDesc && !isNonSteam ? (
+    <>
+      <span className="dlp-review-period">All time</span>
+      <span className={`dlp-review-text dlp-review-${sentiment}`}>
+        <span>{effectiveReviewDesc}</span>
+        {effectiveReviewPercent !== null && <span>{effectiveReviewPercent}%</span>}
+      </span>
+    </>
+  ) : preview?.reviewsReady && !isNonSteam ? (
+    <span className="dlp-review-text dlp-review-neutral">No Steam reviews</span>
+  ) : null;
+  if (reviewLine || metacritic !== null || recent != null) {
+    facts.push({
+      key: "reviews",
+      label: "Reviews",
+      value: (
+        <>
+          {reviewLine && <div className="dlp-fact-line">{reviewLine}</div>}
+          {recent != null && (
+            <div className="dlp-fact-line dlp-recent">
+              <span className="dlp-review-period">Last 30 days</span>
+              <strong className={`dlp-review-${getReviewSentiment(recent, null)}`}>{recent}%</strong>
+            </div>
+          )}
+          {metacritic !== null && (
+            <div className="dlp-fact-line">
+              <span className={metacriticClass} title="Metacritic">MC {metacritic}</span>
+            </div>
+          )}
+        </>
+      ),
+    });
+  } else if (isLoading && !isNonSteam) {
+    facts.push({ key: "reviews", label: "Reviews", value: <div className="dlp-shimmer" style={{ width: "70%" }} /> });
   }
-  const showRecent = recent != null && rows.length < capacity;
-  if (showRecent) {
-    rows.push(
-      <div key="recent" className="dlp-detail dlp-recent">
-        Last 30 days <strong className={`dlp-review-${getReviewSentiment(recent, null)}`}>{recent}% positive</strong>
-        <span className="dlp-review-count">({formatReviewCount(preview?.recentReviewTotal ?? 0)})</span>
-      </div>
-    );
+
+  if (deckBadge || protonBadge) {
+    facts.push({
+      key: "deck",
+      label: "Deck",
+      value: (
+        <div className="dlp-fact-line">
+          {deckBadge && (
+            <span className={`dlp-chip dlp-deck-${deckBadge.tone}`} title={deckBadge.label}>
+              {deckBadge.label.replace(/^Deck /, "")}
+            </span>
+          )}
+          {protonBadge && (
+            <span className={`dlp-chip dlp-proton-${protonBadge.tier}`}>{protonBadge.label}</span>
+          )}
+        </div>
+      ),
+    });
   }
-  for (let i = 1; i < reasons.length; i++) addReason(reasons[i], i);
-  if (publisher) rows.push(<div className="dlp-detail dlp-publisher" key="publisher">Published by {publisher}</div>);
+
+  if (hltbLabel) {
+    facts.push({
+      key: "hltb",
+      label: "To beat",
+      value: <span className="dlp-hltb-text" title="HowLongToBeat">{hltbLabel}</span>,
+    });
+  }
+
+  const controls = (variant: "footer" | "card") => (
+    <>
+      {muteShortcutLabel && (
+        <ShortcutButton action="mute" shortcut={muteShortcutLabel} variant={variant}>
+          {effectiveMuted ? "Unmute" : "Mute"}
+        </ShortcutButton>
+      )}
+      {mediaCycleShortcutLabel && (
+        <ShortcutButton action="cycle" shortcut={mediaCycleShortcutLabel} variant={variant}>
+          {media.action}
+        </ShortcutButton>
+      )}
+      {toggleShortcutLabel && (
+        <ShortcutButton action="close" shortcut={toggleShortcutLabel} variant={variant}>
+          {variant === "footer" ? "Close Preview" : "Close"}
+        </ShortcutButton>
+      )}
+    </>
+  );
 
   return (
     <>
       {/* Steam's footer lists the context menu's own buttons while it is open. */}
-      {renderHintsInFooterBar && footerHintsSlot && hasFooterBarHints && !menuOpen && (
+      {renderHintsInFooterBar && footerHintsSlot && !menuOpen && (
         <div
           className={`dlp-footer-bar-hints${settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
-          aria-hidden="true"
           style={{
             left: `${footerHintsSlot.left}px`,
             top: `${footerHintsSlot.top}px`,
@@ -300,26 +278,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
             height: `${footerHintsSlot.height}px`,
           }}
         >
-          {muteShortcutLabel && (
-            <span className="dlp-footer-bar-item">
-              <span className="dlp-footer-bar-key">{muteShortcutLabel}</span>
-              <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
-            </span>
-          )}
-          {mediaCycleShortcutLabel && (
-            <span className="dlp-footer-bar-item">
-              <span className="dlp-footer-bar-key">
-                {mediaCycleShortcutLabel}
-              </span>
-              <span>{media.action}</span>
-            </span>
-          )}
-          {toggleShortcutLabel && (
-            <span className="dlp-footer-bar-item">
-              <span className="dlp-footer-bar-key">{toggleShortcutLabel}</span>
-              <span>Close Preview</span>
-            </span>
-          )}
+          {controls("footer")}
         </div>
       )}
 
@@ -342,15 +301,19 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           reduceMotion={settings.reduceMotion}
           fallbackTitle={title}
           muted={effectiveMuted}
-          muteShortcutLabel={muteShortcutLabel}
-          deckBadge={deckBadge}
-          protonBadge={protonBadge}
+          muteShortcutLabel={menuOpen ? null : muteShortcutLabel}
           volume={settings.trailerVolume}
           maxResolution={settings.maxResolution}
-          docked
+          inspectorWidth={pos.width}
+          inspectorHeight={pos.height}
         />
 
-        <div className="dlp-body">
+        <AutoScrollDetails
+          key={target.appId}
+          active={settings.descriptionSpeed > 0 && !settings.reduceMotion}
+          speed={settings.descriptionSpeed * scale}
+          menuOpen={menuOpen}
+        >
           <div className="dlp-body-top">
             <div className="dlp-header-row">
               <h3 className="dlp-title">{title}</h3>
@@ -358,20 +321,6 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                 <span className="dlp-offline">{localOnly ? "Offline" : "Cached"}</span>
               )}
             </div>
-
-            {(developer || release) && (
-              <div className="dlp-subtitle">
-                {developer && <span>{developer}</span>}
-                {release && <span>{developer && " · "}{release}</span>}
-              </div>
-            )}
-
-            {(hltbLabel || libraryStatusLabel) && (
-              <div className="dlp-stat-strip dlp-play-stats">
-                {hltbLabel && <span className="dlp-hltb-text" title="HowLongToBeat">⏱ {hltbLabel}</span>}
-                {libraryStatusLabel && <span className="dlp-library-status">{libraryStatusLabel}</span>}
-              </div>
-            )}
 
             {settings.showGenres &&
               preview?.genres &&
@@ -385,98 +334,38 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
                 </div>
               )}
 
-            {statItems.length > 0 ? (
-              <div className="dlp-stat-strip">
-                {showRecent && effectiveReviewDesc && <span className="dlp-review-period">All time</span>}
-                {statItems}
-              </div>
-            ) : isLoading ? (
-              <div className="dlp-shimmer" style={{ width: "62%" }} />
-            ) : null}
+            {facts.length > 0 && (
+              <dl className="dlp-facts">
+                {facts.map((fact) => (
+                  <React.Fragment key={fact.key}>
+                    <dt className="dlp-fact-label">{fact.label}</dt>
+                    <dd className={`dlp-fact dlp-fact-${fact.key}`}>{fact.value}</dd>
+                  </React.Fragment>
+                ))}
+              </dl>
+            )}
 
-            <div className="dlp-details" ref={detailsRef}>
-              {rows.slice(0, capacity)}
-              {settings.showDescription &&
-                (isLoading ? (
-                  <div
-                    style={{ display: "flex", flexDirection: "column", gap: "6px" }}
-                  >
-                    <div className="dlp-shimmer" style={{ width: "96%" }} />
-                    <div className="dlp-shimmer" style={{ width: "84%" }} />
-                    <div className="dlp-shimmer" style={{ width: "72%" }} />
-                  </div>
-                ) : descriptionText ? (
-                  <AutoScrollDescription
-                    text={descriptionText}
-                    resetKey={`${target.appId}-${pos.width}`}
-                    active={settings.descriptionSpeed > 0 && !settings.reduceMotion}
-                    speed={settings.descriptionSpeed * scale}
-                  />
-                ) : null)}
-            </div>
+            {settings.showDescription &&
+              (isLoading ? (
+                <div className="dlp-description-loading">
+                  <div className="dlp-shimmer" style={{ width: "96%" }} />
+                  <div className="dlp-shimmer" style={{ width: "84%" }} />
+                  <div className="dlp-shimmer" style={{ width: "72%" }} />
+                </div>
+              ) : descriptionText ? (
+                <p className="dlp-description">{descriptionText}</p>
+              ) : null)}
           </div>
 
-          {(showAchievementsRow || showInCardHints) && (
-            <div className="dlp-footer-stack">
-              {showAchievementsRow && achievements && (
-                <div
-                  className={`dlp-achievements${
-                    achievements.percent === 100 ? " dlp-ach-complete" : ""
-                  }`}
-                >
-                  <span className="dlp-ach-label">
-                    <FaTrophy size="0.95em" />
-                    <span>
-                      {achievements.achieved}/{achievements.total}
-                    </span>
-                  </span>
-                  <div className="dlp-ach-bar">
-                    <div
-                      className="dlp-ach-fill"
-                      style={{ width: `${achievements.percent}%` }}
-                    />
-                  </div>
-                  <span className="dlp-ach-percent">
-                    {achievements.percent}%
-                  </span>
-                </div>
-              )}
-
-              {showInCardHints && (
-                <div className="dlp-hints-bar">
-                  <span className="dlp-hint-item">
-                    <span className="dlp-badge-key">A</span>
-                    <span>Open</span>
-                  </span>
-                  {muteShortcutLabel && (
-                      <span className="dlp-hint-item">
-                        <span className="dlp-badge-key">
-                          {muteShortcutLabel}
-                        </span>
-                        <span>{effectiveMuted ? "Unmute" : "Mute"}</span>
-                      </span>
-                    )}
-                  {mediaCycleShortcutLabel && (
-                    <span className="dlp-hint-item">
-                      <span className="dlp-badge-key">
-                        {mediaCycleShortcutLabel}
-                      </span>
-                      <span>{media.action}</span>
-                    </span>
-                  )}
-                  {toggleShortcutLabel && (
-                    <span className="dlp-hint-item">
-                      <span className="dlp-badge-key">
-                        {toggleShortcutLabel}
-                      </span>
-                      <span>Close</span>
-                    </span>
-                  )}
-                </div>
-              )}
+          {showInCardHints && (
+            <div className="dlp-hints-bar">
+              <ShortcutButton action="open" shortcut={keyboardActive ? "Enter" : "A"} variant="card">
+                Open
+              </ShortcutButton>
+              {controls("card")}
             </div>
           )}
-        </div>
+        </AutoScrollDetails>
       </div>
     </>
   );

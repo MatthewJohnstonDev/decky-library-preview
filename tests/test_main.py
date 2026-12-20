@@ -119,12 +119,10 @@ class TestParsingHelpers(unittest.TestCase):
         self.assertEqual(parsed["status"], "ok")
         self.assertEqual(parsed["title"], "ELDEN RING")
         self.assertEqual(parsed["shortDescription"], "Rise, Tarnished.")
-        self.assertEqual(parsed["releaseYear"], "2022")
-        self.assertEqual(parsed["releaseDate"], "Feb 24, 2022")
-        self.assertEqual(parsed["publishers"], ["Bandai Namco"])
-        self.assertEqual(parsed["controllerSupport"], "full")
-        self.assertEqual(parsed["categories"], [28, 1])
-        self.assertEqual(parsed["dlcCount"], 2)
+        # Details the inspector no longer shows aren't kept.
+        for key in ("releaseYear", "releaseDate", "developers", "publishers", "controllerSupport",
+                    "categories", "dlcCount"):
+            self.assertNotIn(key, parsed)
         self.assertEqual(parsed["metacriticScore"], 94)
         self.assertEqual(parsed["reviewScoreDesc"], "Very Positive")
         self.assertEqual(parsed["reviewPercent"], 92)
@@ -193,17 +191,49 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.plugin.settings_file.write_text('{"settingsVersion":5,"splitWidth":520}')
         self.plugin.settings = self.plugin._load_settings_from_disk()
         self.assertFalse(self.plugin.settings["autoWidth"])
-        await self.plugin.save_settings({"autoWidth": True, "showFeatures": False,
-                                         "showPublisher": False, "showRecentReviews": False})
+        await self.plugin.save_settings({"autoWidth": True, "showRecentReviews": True})
         saved = self.plugin._load_settings_from_disk()
         self.assertTrue(saved["autoWidth"])
         self.assertEqual(saved["splitWidth"], 520)
-        for key in ("showPublisher", "showRecentReviews", "showFeatures"):
-            self.assertFalse(saved[key])
+        self.assertTrue(saved["showRecentReviews"])
 
-    async def test_preload_caches_recent_reviews_and_deck_notes_independently(self):
-        note = "#SteamDeckVerified_TestResult_InterfaceTextIsNotLegible"
+    async def test_new_installs_hide_recent_reviews_and_retired_settings_are_dropped(self):
+        defaults = await self.plugin.get_settings()
+        self.assertFalse(defaults["showRecentReviews"])
+        self.assertTrue(defaults["showMetacritic"])
+        self.plugin.settings_file.write_text(
+            '{"settingsVersion":5,"showRecentReviews":true,"showPublisher":true,"showFeatures":true,'
+            '"showLibraryStatus":false,"showAchievements":false,"showGenres":true}')
+        self.plugin.settings = self.plugin._load_settings_from_disk()
+        self.assertTrue(self.plugin.settings["showRecentReviews"])
+        self.assertTrue(self.plugin.settings["showGenres"])
+        # Settings for removed details are left behind on the next save.
+        saved = await self.plugin.save_settings({"showControlHints": False})
+        for key in ("showPublisher", "showFeatures", "showLibraryStatus", "showAchievements"):
+            self.assertNotIn(key, saved)
+            self.assertNotIn(key, self.plugin._load_settings_from_disk())
 
+    async def test_auto_width_percentage_is_saved_and_validated_separately(self):
+        self.plugin.settings_file.write_text('{"settingsVersion":5,"autoWidth":true,"splitWidth":460}')
+        self.plugin.settings = self.plugin._load_settings_from_disk()
+        self.assertEqual(self.plugin.settings["autoWidthPercent"], 30)
+        self.assertEqual(self.plugin.settings["autoWidthMax"], 760)
+        await self.plugin.save_settings({"autoWidthPercent": 37, "autoWidthMax": 1023})
+        await self.plugin.save_settings({"autoWidth": False})
+        saved = self.plugin._load_settings_from_disk()
+        self.assertEqual(saved["autoWidthPercent"], 37)
+        self.assertEqual(saved["autoWidthMax"], 1023)
+        self.assertEqual(saved["splitWidth"], 460)
+        for value, expected in [(5, 20), (100, 50), ("wide", 30), (True, 30)]:
+            saved = await self.plugin.save_settings({"autoWidthPercent": value})
+            self.assertEqual(saved["autoWidthPercent"], expected)
+        for value, expected in [(0, 280), (3000, 1920), (None, 760)]:
+            saved = await self.plugin.save_settings({"autoWidthMax": value})
+            self.assertEqual(saved["autoWidthMax"], expected)
+        self.plugin.settings_file.write_text('{"autoWidthPercent":-10}')
+        self.assertEqual(self.plugin._load_settings_from_disk()["autoWidthPercent"], 20)
+
+    async def test_preload_caches_recent_reviews_without_deck_reports(self):
         def fetch(url):
             if "appdetails" in url:
                 return {"42": {"success": True, "data": {"name": "Sample"}}}
@@ -217,39 +247,32 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
                     "recent": [{"recommendations_up": 2, "recommendations_down": 1},
                                {"recommendations_up": 0, "recommendations_down": 0}],
                 }}
-            if "ajaxgetdeckappcompatibilityreport?nAppID=42" in url:
-                return {"success": 1, "results": {
-                    "appid": 42, "resolved_category": 2, "resolved_items": [
-                        {"display_type": 4, "loc_token": note},
-                        {"display_type": 3, "loc_token": note},
-                        {"display_type": 1, "loc_token": "#NotADeckToken"},
-                    ],
-                }}
             if "protondb" in url:
                 return {"tier": "platinum"}
             raise AssertionError(url)
 
         self.plugin.settings["hltbDisplay"] = "off"
+        self.plugin.settings["showRecentReviews"] = True
         with (patch.object(self.plugin, "_fetch_json_sync", side_effect=fetch) as http,
               patch.object(self.plugin, "_fetch_header_sync", return_value=("image/jpeg", b"art"))):
             for _ in range(2):
                 self.assertTrue(await self.plugin.start_preload([42]))
                 await self.plugin._preload_task
-            self.assertEqual(http.call_count, 5)
-            self.assertEqual((await self.plugin.get_preview_extra(42, "recent"))["recentReviewTotal"], 3)
-            self.assertEqual((await self.plugin.get_preview_extra(42, "deck"))["deckNotes"], [{"type": 3, "token": note}])
+            self.assertEqual(http.call_count, 4)
+            self.assertFalse(any("deckappcompatibility" in call.args[0] for call in http.call_args_list))
+            self.assertEqual((await self.plugin.get_preview_extra(42, "recent"))["recentReviewPercent"], 66)
             self.plugin._db_conn.execute("UPDATE game_previews SET fetched_at = 0")
             cached = await self.plugin.get_preview_details(42, cache_only=True)
             self.assertTrue(cached["stale"])
             self.assertEqual(cached["recentReviewPercent"], 66)
-            self.assertEqual(cached["deckNotes"], [{"type": 3, "token": note}])
             self.assertEqual(cached["protondbTier"], "platinum")
-            self.assertEqual(http.call_count, 5)
+            self.assertEqual(http.call_count, 4)
 
     async def test_disabled_or_unavailable_extras_do_not_poison_the_preview(self):
         self.plugin._write_cache(42, {"appId": 42, "status": "ok", "title": "Saved"}, False)
         self.plugin.settings.update(showRecentReviews=False, showCompatibilityBadges=False)
         with patch.object(self.plugin, "_fetch_json_sync", side_effect=main.RateLimitError()) as fetch:
+            # Deck notes are no longer looked up at all.
             for kind in ("recent", "deck"):
                 self.assertEqual(await self.plugin.get_preview_extra(42, kind), {})
             fetch.assert_not_called()
@@ -257,12 +280,14 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             for _ in range(2):
                 self.assertEqual(await self.plugin.get_preview_extra(42, "recent"), {})
             fetch.assert_called_once()
-        with patch.object(self.plugin, "_fetch_json_sync", return_value={"success": 0}) as fetch:
             self.assertEqual(await self.plugin.get_preview_extra(42, "deck"), {})
+            fetch.assert_called_once()
+        with patch.object(self.plugin, "_fetch_json_sync", return_value={"success": 0}) as fetch:
+            self.assertEqual(await self.plugin.get_preview_extra(42, "protondb"), {})
             fetch.assert_called_once()
         data = await self.plugin.get_preview_details(42, cache_only=True)
         self.assertNotIn("recentReady", data)
-        self.assertNotIn("deckReady", data)
+        self.assertFalse(data.get("protondbReady"))
         self.assertEqual(data["title"], "Saved")
         self.assertIsNone(main.parse_recent_reviews({"success": 1, "results": {"recent": []}})["recentReviewPercent"])
 
@@ -275,7 +300,8 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(defaults["showTriggerPrompt"])
         self.assertTrue(defaults["showDescription"])
         self.assertFalse(defaults["showGenres"])
-        self.assertTrue(defaults["showLibraryStatus"])
+        for key in ("showLibraryStatus", "showAchievements", "showFeatures", "showPublisher"):
+            self.assertNotIn(key, defaults)
         self.assertTrue(defaults["showControlHints"])
         self.assertNotIn("showOnWishlist", defaults)
         self.assertEqual(defaults["splitWidth"], 380)
@@ -308,10 +334,10 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(saved["showTriggerPrompt"])
         self.assertEqual(saved["muteShortcut"], "l3")
         self.assertFalse(saved["screenshotSlideshow"])
-        self.assertFalse(saved["showAchievements"])
+        self.assertNotIn("showAchievements", saved)
         self.assertFalse(saved["showMetacritic"])
         self.assertFalse(saved["showCompatibilityBadges"])
-        self.assertFalse(saved["showLibraryStatus"])
+        self.assertNotIn("showLibraryStatus", saved)
         self.assertFalse(saved["showControlHints"])
         self.assertNotIn("showOnWishlist", saved)
         self.assertEqual(saved["splitWidth"], 560)
@@ -819,11 +845,10 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(fetch.call_count, 2)
 
     async def test_new_details_keep_saved_extras_until_their_lookups_succeed(self) -> None:
-        notes = [{"type": 3, "token": "#SteamDeckVerified_TestResult_InterfaceTextIsNotLegible"}]
         self._save_and_expire(42, {
             "title": "Old", "reviewScoreDesc": "Very Positive", "reviewPercent": 88, "totalReviews": 100,
-            "deckCategory": 2, "protondbTier": "gold", "recentReviewPercent": 70, "recentReviewTotal": 10,
-            "deckNotes": notes, "reviewsReady": True, "protondbReady": True, "recentReady": True, "deckReady": True,
+            "deckCategory": 2, "protondbTier": "gold", "recentReviewPercent": 70,
+            "reviewsReady": True, "protondbReady": True, "recentReady": True,
         })
 
         def fetch(url):
@@ -843,8 +868,8 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(offline["title"], "New")
         self.assertEqual(
             [offline[key] for key in ("reviewScoreDesc", "reviewPercent", "totalReviews", "deckCategory",
-                                      "protondbTier", "recentReviewPercent", "recentReviewTotal", "deckNotes")],
-            ["Very Positive", 88, 100, 2, "gold", 70, 10, notes],
+                                      "protondbTier", "recentReviewPercent")],
+            ["Very Positive", 88, 100, 2, "gold", 70],
         )
 
         reviews = {"response": {"store_items": [{"appid": 42, "platforms": {"steam_deck_compat_category": 3},
@@ -860,7 +885,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
     async def test_zero_percent_reviews_survive_failed_refresh(self) -> None:
         self._save_and_expire(42, {
             "reviewPercent": 0, "totalReviews": 12, "reviewScoreDesc": "Negative",
-            "recentReviewPercent": 0, "recentReviewTotal": 3,
+            "recentReviewPercent": 0,
         })
         details = {"42": {"success": True, "data": {"name": "New"}}}
         with patch.object(self.plugin, "_fetch_json_sync", side_effect=[details, OSError(), OSError()]):
@@ -870,7 +895,7 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
 
         saved = await self.plugin.get_preview_details(42, cache_only=True)
         self.assertEqual((saved["reviewPercent"], saved["totalReviews"]), (0, 12))
-        self.assertEqual((saved["recentReviewPercent"], saved["recentReviewTotal"]), (0, 3))
+        self.assertEqual(saved["recentReviewPercent"], 0)
 
     async def test_failed_store_item_preserves_saved_ratings_until_retry(self) -> None:
         ratings = {"reviewScoreDesc": "Very Positive", "reviewPercent": 88,

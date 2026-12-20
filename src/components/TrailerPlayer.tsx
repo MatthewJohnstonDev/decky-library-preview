@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
+import { ShortcutKey } from "./ShortcutButton";
 import { FaImages, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TrailerInfo, TrailerResolution } from "../types";
-import { computeMediaAspectRatio, trailerLevelCap } from "../utils/videoFraming";
+import { computeMediaAspectRatio, mediaFrameSize, trailerLevelCap } from "../utils/videoFraming";
 
 interface TrailerPlayerProps {
   trailer: TrailerInfo | null;
@@ -14,11 +15,10 @@ interface TrailerPlayerProps {
   fallbackTitle?: string;
   muted: boolean;
   muteShortcutLabel?: string | null;
-  deckBadge?: { label: string; tone: "verified" | "playable" | "unsupported" } | null;
-  protonBadge?: { label: string; tier: string } | null;
   volume: number;
   maxResolution: TrailerResolution;
-  docked?: boolean;
+  inspectorWidth: number;
+  inspectorHeight: number;
   onReadyStateChange?: (state: "loading" | "ready" | "fallback") => void;
 }
 
@@ -32,11 +32,10 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   fallbackTitle,
   muted,
   muteShortcutLabel,
-  deckBadge,
-  protonBadge,
   volume,
   maxResolution,
-  docked = false,
+  inspectorWidth,
+  inspectorHeight,
   onReadyStateChange,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -122,10 +121,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
       const vw = video.videoWidth;
       const vh = video.videoHeight;
       if (vw >= 32 && vh >= 32) {
-        const nextAspect = computeMediaAspectRatio(vw, vh);
-        setVideoAspectRatio((prev) =>
-          prev !== null && Math.abs(prev - nextAspect) < 0.005 ? prev : nextAspect
-        );
+        setVideoAspectRatio(computeMediaAspectRatio(vw, vh));
       }
     };
 
@@ -289,13 +285,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   return (
     <div
       className="dlp-media"
-      style={
-        !docked && hasPlayableTrailer && videoAspectRatio
-          ? ({
-              "--dlp-media-aspect": String(videoAspectRatio),
-            } as React.CSSProperties)
-          : undefined
-      }
+      style={mediaFrameSize(inspectorWidth, inspectorHeight, hasPlayableTrailer ? videoAspectRatio : null)}
     >
       {activePosterUrl ? (
         <img
@@ -325,93 +315,23 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
           preload="auto"
         />
       )}
-      {(deckBadge || protonBadge) && (
-        <div className="dlp-compat-overlay">
-          {deckBadge && (
-            <span
-              className={`dlp-deck-badge dlp-deck-badge-${deckBadge.tone}`}
-              title={deckBadge.label}
-              aria-label={deckBadge.label}
-            >
-              {deckBadge.tone === "verified" ? (
-                <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    d="M6.5 12.4 L10.2 16 L17.6 8.4"
-                    fill="none"
-                    stroke="#ffffff"
-                    strokeWidth="2.8"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
-              ) : deckBadge.tone === "playable" ? (
-                <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="7.2" r="1.7" fill="#12161c" />
-                  <rect x="10.5" y="10.6" width="3" height="7.4" rx="1.3" fill="#12161c" />
-                </svg>
-              ) : (
-                <svg width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-                  <circle cx="12" cy="12" r="6.5" fill="none" stroke="#d8dfe6" strokeWidth="2.2" />
-                  <line
-                    x1="7.4"
-                    y1="16.6"
-                    x2="16.6"
-                    y2="7.4"
-                    stroke="#d8dfe6"
-                    strokeWidth="2.2"
-                    strokeLinecap="round"
-                  />
-                </svg>
-              )}
-            </span>
-          )}
-          {protonBadge && (
-            <span
-              className={`dlp-proton-badge dlp-proton-${protonBadge.tier}`}
-              title={protonBadge.label}
-              aria-label={protonBadge.label}
-            >
-              <svg width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
-                <circle cx="12" cy="12" r="2.2" fill="currentColor" />
-                <ellipse
-                  cx="12"
-                  cy="12"
-                  rx="9.2"
-                  ry="4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  transform="rotate(30 12 12)"
-                />
-                <ellipse
-                  cx="12"
-                  cy="12"
-                  rx="9.2"
-                  ry="4"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  transform="rotate(-30 12 12)"
-                />
-              </svg>
-              <span>{protonBadge.tier.toUpperCase()}</span>
-            </span>
-          )}
-        </div>
-      )}
       {hasPlayableTrailer && isVideoReady ? (
-        <div
-          className={`dlp-trailer-badge${
+        <button
+          type="button"
+          tabIndex={-1}
+          disabled={!muteShortcutLabel}
+          data-dlp-action={muteShortcutLabel ? "mute" : undefined}
+          aria-label={muted ? "Unmute" : "Mute"}
+          onMouseDown={event => event.preventDefault()}
+          className={`dlp-action dlp-trailer-badge${
             badgeFaded ? " dlp-trailer-badge-faded" : ""
           }`}
         >
           <span className="dlp-live-dot" />
           {muted ? <FaVolumeMute size={10} /> : <FaVolumeUp size={10} />}
           <span>{trailerLabel || (muted ? "Muted" : "Audio")}</span>
-          {muteShortcutLabel && (
-            <span className="dlp-badge-key">{muteShortcutLabel}</span>
-          )}
-        </div>
+          {muteShortcutLabel && <ShortcutKey shortcut={muteShortcutLabel} />}
+        </button>
       ) : showSlideshow ? (
         <div className="dlp-trailer-badge">
           <FaImages size={10} />

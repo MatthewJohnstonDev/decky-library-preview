@@ -75,8 +75,8 @@ inside Decky on a Steam Deck. Shared tooling comes from `decky-plugin-kit` (`npx
 ## This plugin
 
 Library Preview (`decky-library-preview`): pressing **R3** on a game in Steam Home or Library opens a side inspector.
-It shows trailers, an auto-scrolling description, reviews, Metacritic, Deck Verified/ProtonDB badges, HLTB times and
-achievements, and keeps an offline cache.
+It shows trailers, auto-scrolling details, reviews, Metacritic, Deck Verified/ProtonDB badges and HLTB times, and keeps
+an offline cache.
 
 - **Compatibility is a hard requirement:** Decky Loader v3 and v4, and both older Steam clients and the React 19
   client, from one ZIP.

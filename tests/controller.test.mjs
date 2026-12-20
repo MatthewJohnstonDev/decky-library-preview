@@ -9,7 +9,7 @@ const hooks = registerHooks({
     const mocks = {
       "@decky/api": "export const call = (...args) => globalThis.rpc(...args);",
       "@decky/ui": `
-        export const findSP = () => globalThis.window, getFocusNavController = () => null;
+        export const findSP = () => globalThis.window, getFocusNavController = () => globalThis.window?.FocusNavController;
         export const Navigation = {}, Router = {}, footerClasses = {}, searchBarClasses = {},
           gamepadLibraryClasses = {}, gamepadTabbedPageClasses = {}, gamepadContextMenuClasses = {};
       `,
@@ -29,7 +29,7 @@ hooks.deregister();
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const state = () => controller.getState();
 
-async function setup(t, settings = {}) {
+async function setup(t, settings = {}, focusNav) {
   const events = {};
   const timers = new Map();
   const intervals = new Map();
@@ -38,6 +38,7 @@ async function setup(t, settings = {}) {
   let raf, observer;
   const element = () => ({
     nodeType: 1, tagName: "DIV", isConnected: true,
+    addEventListener(key, fn) { events[key] = fn; }, removeEventListener() {},
     classList: { add() {}, remove() {}, contains: () => false },
     style: { getPropertyValue: () => "", setProperty() {}, removeProperty() {} },
     contains: () => false, appendChild() {}, remove() {}, closest: () => null,
@@ -58,6 +59,7 @@ async function setup(t, settings = {}) {
     removeEventListener() {},
   };
   const win = globalThis.window = {
+    FocusNavController: focusNav,
     document: doc, location: { pathname: "/library" }, innerWidth: 1280, innerHeight: 800,
     addEventListener: doc.addEventListener, removeEventListener() {},
     requestAnimationFrame(fn) { raf = fn; return 1; },
@@ -104,7 +106,7 @@ async function setup(t, settings = {}) {
   await settingsStore.init();
   await settingsStore.setPatch({
     ...DEFAULT_SETTINGS,
-    enabled: true, playbackMode: "automatic", hltbDisplay: "off", showAchievements: false, showCompatibilityBadges: false,
+    enabled: true, playbackMode: "automatic", hltbDisplay: "off", showCompatibilityBadges: false,
     showTriggerPrompt: true, showRecentReviews: true, ...settings,
   });
   controller.start();
@@ -112,11 +114,195 @@ async function setup(t, settings = {}) {
   return {
     api, counts, card, element, frame, calls, win, events, timers,
     mutate(target) { observer?.([{ type: "childList", target, addedNodes: [] }]); frame(); },
+    key(key, options = {}) {
+      let prevented = false, stopped = false;
+      events.keydown({ key, target: doc.activeElement, ...options,
+        preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+      assert.equal(prevented, stopped);
+      return prevented;
+    },
     toggle() { events.vgp_onbuttondown({ detail: { button: 16 }, preventDefault() {}, stopPropagation() {} }); },
     tick(delay) { intervals.get(delay)(); },
     advance(delay) { const run = timers.get(delay); timers.delete(delay); run(); },
   };
 }
+
+test("mouse clicks use the same preview and media actions without changing Steam focus", async t => {
+  const { api, events, win, card } = await setup(t, { playbackMode: "on_demand" });
+  api.get_preview_details = appId => ({ appId, status: "ok", trailer: {mp4Url: "a"} });
+  const click = (action, button = 0) => events.click({
+    button, target: { closest: () => ({ dataset: { dlpAction: action } }) },
+    preventDefault() {}, stopPropagation() {},
+  });
+  click("preview", 2);
+  assert.equal(state().sessionOpen, false);
+  click("preview");
+  await flush();
+  assert.equal(state().activeTarget.appId, 42);
+  assert.equal(win.document.activeElement, card);
+  let opened = 0;
+  card.click = () => opened++;
+  click("open");
+  assert.equal(opened, 1);
+  card.appId = 99;
+  click("open");
+  assert.equal(opened, 1);
+  card.appId = 42;
+  click("mute");
+  assert.equal(state().activeTrailerMuted, null);
+  click("cycle");
+  assert.equal(state().activeMediaCycleIndex, 1);
+  click("mute");
+  assert.equal(state().activeTrailerMuted, false);
+  win.document.querySelectorAll = q => q.includes("BasicUIContextMenu") ? [card] : [];
+  click("mute");
+  click("close");
+  assert.equal(state().activeTrailerMuted, false);
+  assert.equal(state().sessionOpen, true);
+  win.document.querySelectorAll = () => [];
+  click("close");
+  assert.equal(state().sessionOpen, false);
+  click("close");
+  assert.equal(state().sessionOpen, false);
+  win.location.pathname = "/store";
+  click("preview");
+  assert.equal(state().sessionOpen, false);
+});
+
+test("mouse users can leave a hovered game for Preview without opening a recycled card", async t => {
+  const { events, card, win, advance, frame, element, timers } = await setup(t);
+  win.document.activeElement = win.document.body;
+  const preview = () => events.click({ button: 0, target: { closest: () => ({ dataset: { dlpAction: "preview" } }) },
+    preventDefault() {}, stopPropagation() {} });
+  const hover = { ...element(), appId: 75 };
+  // The first move only sets a starting point.
+  events.mousemove({ screenX: 10, screenY: 10 });
+  events.mousemove({ screenX: 14, screenY: 12 });
+  events.mouseover({ target: hover });
+  advance(180);
+  assert.equal(state().focusedPrompt.appId, 75);
+  assert.equal(state().keyboardActive, true);
+  assert.equal(state().sessionOpen, false);
+  events.mouseover({ target: card });
+  state().portalContainer.contains = el => el === state().portalContainer;
+  events.mouseover({ target: state().portalContainer });
+  assert.equal(timers.has(180), false);
+  hover.appId = 99;
+  preview();
+  assert.equal(state().sessionOpen, false);
+  events.mouseover({ target: hover });
+  advance(180);
+  preview();
+  assert.equal(state().activeTarget.appId, 99);
+  win.document.activeElement = card;
+  events.vgp_ondirection({ detail: { source: 1 } });
+  frame();
+  advance(180);
+  assert.equal(state().activeTarget.appId, 42);
+  assert.equal(state().keyboardActive, false);
+});
+
+test("a game sliding under a still pointer or a touch tap does not replace the D-pad selection", async t => {
+  const { events, element, advance, frame, toggle, timers } = await setup(t);
+  toggle();
+  await flush();
+  assert.equal(state().activeTarget.appId, 42);
+  const under = { ...element(), appId: 75 };
+
+  // The grid scrolls or reflows under a pointer that has not moved since the page loaded.
+  events.mouseover({ target: under });
+  assert.equal(timers.has(180), false);
+
+  // The pointer moved earlier, but the D-pad has been used since.
+  events.mousemove({ screenX: 10, screenY: 10 });
+  events.mousemove({ screenX: 20, screenY: 10 });
+  events.vgp_ondirection({ detail: { source: 1 } });
+  frame();
+  events.mousemove({ screenX: 20, screenY: 10 });
+  events.mouseover({ target: under });
+  assert.equal(timers.has(180), false);
+
+  // Touch taps send mouse events too.
+  const touch = { sourceCapabilities: { firesTouchEvents: true } };
+  events.mousemove({ screenX: 300, screenY: 200, ...touch });
+  events.mouseover({ target: under, ...touch });
+  assert.equal(timers.has(180), false);
+  assert.equal(state().activeTarget.appId, 42);
+  assert.equal(state().keyboardActive, false);
+
+  // A real move still lets the mouse choose a game.
+  events.mousemove({ screenX: 310, screenY: 200 });
+  events.mouseover({ target: under });
+  advance(180);
+  assert.equal(state().activeTarget.appId, 75);
+  assert.equal(state().keyboardActive, true);
+});
+
+test("F10 toggles once per press and the prompt follows keyboard and gamepad navigation", async t => {
+  const { key, events, win } = await setup(t, { toggleShortcut: "l3" });
+  assert.equal(state().keyboardActive, false);
+  key("ArrowRight");
+  assert.equal(state().keyboardActive, true);
+  events.vgp_onbuttondown({ detail: { button: 11, source: 2 } });
+  events.vgp_ondirection({ detail: { button: 11, source: 2 } });
+  assert.equal(state().keyboardActive, true);
+  assert.equal(key("F10"), true);
+  assert.equal(state().activeTarget.appId, 42);
+  key("F10", { repeat: true });
+  assert.equal(state().sessionOpen, true);
+  events.vgp_ondirection({ detail: { source: 1 } });
+  assert.equal(state().keyboardActive, false);
+  assert.equal(key("F10"), true);
+  assert.equal(state().keyboardActive, true);
+  assert.equal(state().focusedPrompt.appId, 42);
+  assert.equal(state().sessionOpen, false);
+  win.location.pathname = "/home";
+  events.vgp_onbuttondown({ detail: { button: 15 }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(state().keyboardActive, false);
+  assert.equal(state().sessionOpen, true);
+  assert.equal(key("F10"), true);
+  assert.equal(state().sessionOpen, false);
+});
+
+test("Steam's navigation source sets the initial hint and updates it without moving focus", async t => {
+  let notify;
+  await setup(t, {}, { NavigationSource: {
+    Value: { eActivationSourceType: 2 },
+    Subscribe(fn) { notify = fn; return { Unregister() { notify = null; } }; },
+  } });
+  assert.equal(state().keyboardActive, true);
+  notify({ eActivationSourceType: 1 });
+  assert.equal(state().keyboardActive, false);
+  notify({ eActivationSourceType: 2 });
+  assert.equal(state().keyboardActive, true);
+  controller.stop();
+  assert.equal(notify, null);
+});
+
+test("F10 respects Steam input, overlays, route restrictions and hidden prompts", async t => {
+  const { win, card, key } = await setup(t, { showTriggerPrompt: false });
+  for (const flag of ["shiftKey", "altKey", "ctrlKey", "metaKey", "isComposing", "defaultPrevented"]) {
+    assert.equal(key("F10", { [flag]: true }), false);
+  }
+  assert.equal(key("F10", { target: { isContentEditable: true } }), false);
+  assert.equal(key("F10", { target: { closest: () => ({ tagName: "INPUT" }) } }), false);
+  win.document.activeElement = win.document.body;
+  assert.equal(key("F10"), false);
+  win.document.activeElement = card;
+  win.location.pathname = "/store";
+  assert.equal(key("F10"), false);
+  win.location.pathname = "/library";
+  assert.equal(key("F10"), true);
+  assert.equal(state().activeTarget.appId, 42);
+  win.document.querySelector = q => q.includes("Steam Spinner Preload") ? {} : null;
+  assert.equal(key("F10"), false);
+  assert.equal(state().sessionOpen, true);
+  win.document.querySelector = () => null;
+  assert.equal(key("F10"), true);
+  assert.equal(state().focusedPrompt, null);
+  await settingsStore.setPatch({ enabled: false });
+  assert.equal(key("F10"), false);
+});
 
 test("installed game discovery excludes tools, shortcuts, duplicates and remote-only games", async t => {
   await setup(t);
@@ -149,12 +335,65 @@ test("on-demand buttons only capture available actions and reset on a new card",
   assert.equal(press(15), false);
 });
 
+test("F11 starts and cycles on-demand media, and F5 follows trailer audio and remapped buttons", async t => {
+  const { api, key, events, toggle } = await setup(t, {
+    playbackMode: "on_demand", muteShortcut: "l3", mediaCycleShortcut: "y",
+  });
+  api.get_preview_details = appId => ({ appId, status: "ok", trailer: { mp4Url: "a" } });
+  assert.equal(key("F11"), false);
+  assert.equal(key("F5"), false);
+  toggle();
+  await flush();
+  assert.equal(key("F5"), false);
+  assert.equal(key("F11"), true);
+  assert.equal(state().keyboardActive, true);
+  assert.equal(state().activeMediaCycleIndex, 1);
+  assert.equal(key("F5"), true);
+  assert.equal(state().activeTrailerMuted, false);
+  key("F5", { repeat: true });
+  key("F11", { repeat: true });
+  assert.equal(state().activeTrailerMuted, false);
+  assert.equal(state().activeMediaCycleIndex, 1);
+  events.vgp_onbuttondown({ detail: { button: 15 }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(state().keyboardActive, false);
+  assert.equal(state().activeTrailerMuted, true);
+  assert.equal(key("F11"), true);
+  assert.equal(key("F5"), false);
+  assert.equal(state().activeMediaCycleIndex, 2);
+  events.vgp_onbuttondown({ detail: { button: 4 }, preventDefault() {}, stopPropagation() {} });
+  assert.equal(state().activeMediaCycleIndex, 3);
+  assert.equal(state().keyboardActive, false);
+});
+
+test("media keys respect disabled actions, text input, menus, modifiers and offline mode", async t => {
+  const { api, key, events, win, toggle } = await setup(t);
+  api.get_preview_details = appId => ({ appId, status: "ok",
+    trailer: { mp4Url: "a" }, screenshots: ["s1", "s2"] });
+  toggle();
+  await flush();
+  for (const code of ["F5", "F11"]) {
+    assert.equal(key(code, { shiftKey: true }), false);
+    assert.equal(key(code, { target: { isContentEditable: true } }), false);
+    win.document.querySelectorAll = q => q.includes("BasicUIContextMenu") ? [win.document.activeElement] : [];
+    assert.equal(key(code), false);
+    win.document.querySelectorAll = () => [];
+  }
+  await settingsStore.setPatch({ mediaCycleShortcut: "none", muteShortcut: "none" });
+  assert.equal(key("F5"), false);
+  assert.equal(key("F11"), false);
+  await settingsStore.setPatch({ playbackMode: "screenshots", mediaCycleShortcut: "l3", muteShortcut: "y" });
+  assert.equal(key("F5"), false);
+  assert.equal(key("F11"), true);
+  assert.equal(state().activeMediaCycleIndex, 1);
+  win.navigator = { onLine: false };
+  events.offline();
+  assert.equal(key("F11"), false);
+  assert.equal(key("F5"), false);
+});
+
 test("offline browsing uses cache-only requests and refreshes the active card on reconnect", async t => {
   const { api, calls, events, win, toggle } = await setup(t, { hltbDisplay: "main" });
-  globalThis.appStore.GetAppOverviewByAppID = () => ({
-    rt_last_time_played: 1765612000, minutes_playtime_last_two_weeks: 90,
-    store_category: [9, 23, "bad"], rt_steam_release_date: 1424102400,
-  });
+  globalThis.appStore.GetAppOverviewByAppID = () => ({ steam_deck_compat_category: 3 });
   win.navigator = { onLine: false };
   events.offline();
   api.get_preview_details = (appId, allowStale, cacheOnly) => ({
@@ -165,10 +404,7 @@ test("offline browsing uses cache-only requests and refreshes the active card on
   toggle();
   await flush();
   assert.equal(state().activePreview.title, "Cached");
-  assert.equal(state().activeLocalOverview.minutesPlayedTwoWeeks, 90);
-  assert.equal(state().activeLocalOverview.lastPlayedAt, 1765612000);
-  assert.equal(state().activeLocalOverview.releaseDate, 1424102400);
-  assert.deepEqual(state().activeLocalOverview.storeCategories, [9, 23]);
+  assert.ok(state().activeLocalOverview);
   assert.equal(state().cachedHeader, "data:image/jpeg;base64,AA==");
   assert.equal(calls.some(c => c[0] === "get_preview_extra"), false);
   for (const name of ["get_hltb_time", "get_header_art", "get_preview_details"]) {
@@ -491,9 +727,9 @@ const useBridge = (win, lookup = id => id === HEROIC ? 620 : null, version = 1) 
 };
 const storeGame = appId => ({ appId, status: "ok", title: "Game " + appId, trailer: { mp4Url: appId + ".mp4" } });
 
-test("a matched Heroic shortcut shows its Steam release without Steam achievements", async t => {
+test("a matched Heroic shortcut shows its Steam release", async t => {
   const { api, calls, card, counts, toggle, win } = await setup(t, {
-    hltbDisplay: "main", showAchievements: true, showCompatibilityBadges: true,
+    hltbDisplay: "main", showCompatibilityBadges: true,
   });
   useBridge(win);
   api.get_preview_details = storeGame;
@@ -523,7 +759,6 @@ test("a matched Heroic shortcut shows its Steam release without Steam achievemen
   // HowLongToBeat gets the Steam release's title, never the shortcut's library name.
   assert.equal(requests.find(c => c[0] === "get_hltb_time")[2], "Game 620");
   assert.equal(counts.achievements, 0);
-  assert.equal(state().activeAchievements, null);
   toggle();
   assert.equal(state().activeStoreAppId, null);
 });
@@ -536,7 +771,7 @@ test("turning on details for an open Heroic preview uses the right ID for each",
   card.appId = HEROIC;
   toggle();
   await flush();
-  await settingsStore.setPatch({ showCompatibilityBadges: true, showAchievements: true });
+  await settingsStore.setPatch({ showCompatibilityBadges: true });
   await flush();
   assert.deepEqual(calls.filter(c => c.includes("protondb")), [["get_preview_extra", 620, "protondb"]]);
   assert.equal(state().activePreview.protondbTier, "gold");
@@ -705,7 +940,7 @@ test("switching between Heroic and Steam games keeps late results apart", async 
 });
 
 test("normal Steam games never consult the Heroic bridge", async t => {
-  const { api, calls, counts, toggle, win } = await setup(t, { showAchievements: true, showCompatibilityBadges: true });
+  const { api, calls, counts, toggle, win } = await setup(t, { showCompatibilityBadges: true });
   useBridge(win, () => assert.fail("bridge used for a Steam game"));
   toggle();
   await flush();
@@ -715,8 +950,8 @@ test("normal Steam games never consult the Heroic bridge", async t => {
     ["get_preview_extra", 42, "reviews"], ["get_preview_extra", 42, "protondb"],
     ["get_preview_extra", 42, "recent"],
   ]);
-  assert.equal(counts.achievements, 1);
-  assert.equal(state().activeAchievements.total, 2);
+  // Achievements are no longer shown, so they are never requested.
+  assert.equal(counts.achievements, 0);
 
   // A normal ID that Steam itself reports as a shortcut stays non-Steam.
   toggle();
@@ -746,20 +981,17 @@ test("a shortcut with a Steam-range ID uses the title-only HowLongToBeat lookup"
   assert.equal(state().activeHltb.mainHours, 3);
 });
 
-test("optional Steam lookups respect settings, cached results and the current game's Deck category", async t => {
+test("optional Steam lookups respect settings and cached results", async t => {
   const { api, calls, toggle, card, mutate, advance } = await setup(t, { showRecentReviews: false });
-  const slow = Promise.withResolvers();
   api.get_preview_extra = (id, kind) => {
     if (kind === "reviews") return { reviewsReady: true, deckCategory: id === 44 ? 3 : 2 };
     if (kind === "recent") return { recentReady: true, recentReviewPercent: 85 };
-    if (kind === "deck") return id === 42 ? slow.promise : { deckReady: true, deckNotes: [] };
     return { protondbReady: true };
   };
   const lookups = kind => calls.filter(c => c[0] === "get_preview_extra" && c[2] === kind).map(c => c[1]);
   toggle();
   await flush();
   assert.deepEqual(lookups("recent"), []);
-  assert.deepEqual(lookups("deck"), []);
   await settingsStore.setPatch({ showRecentReviews: true, showCompatibilityBadges: true });
   await flush();
   assert.equal(state().activePreview.recentReviewPercent, 85);
@@ -769,11 +1001,9 @@ test("optional Steam lookups respect settings, cached results and the current ga
     advance(180);
     await flush();
   }
-  slow.resolve({ deckReady: true, deckNotes: [{ type: 3, token: "late" }] });
-  await flush();
-  assert.deepEqual(lookups("deck"), [42, 43]);
+  // Deck notes are no longer shown, so Valve's report is never requested.
+  assert.deepEqual(lookups("deck"), []);
   assert.deepEqual(lookups("recent"), [42, 43, 44]);
-  assert.deepEqual(state().activePreview.deckNotes, []);
   assert.equal(state().activePreview.recentReviewPercent, 85);
 });
 
@@ -974,7 +1204,7 @@ test("optional details wait for queued permissions and follow the current card",
     if (kind === "reviews") return { reviewsReady: true, deckCategory: 2 };
     if (kind === "recent") return saved.showRecentReviews ? { recentReady: true, recentReviewPercent: 91 } : {};
     if (!saved.showCompatibilityBadges) return {};
-    return kind === "deck" ? { deckReady: true, deckNotes: [] } : { protondbReady: true, protondbTier: "gold" };
+    return { protondbReady: true, protondbTier: "gold" };
   };
   const first = settingsStore.setPatch({ showGenres: true });
   await flush();
@@ -991,10 +1221,9 @@ test("optional details wait for queued permissions and follow the current card",
   await Promise.all([first, enable]);
   await flush();
   assert.deepEqual(early, []);
-  assert.deepEqual(extras().map(c => c.slice(1)).sort(), [[43, "deck"], [43, "protondb"], [43, "recent"]]);
+  assert.deepEqual(extras().map(c => c.slice(1)).sort(), [[43, "protondb"], [43, "recent"]]);
   assert.equal(state().activePreview.recentReviewPercent, 91);
   assert.equal(state().activePreview.protondbTier, "gold");
-  assert.equal(state().activePreview.deckReady, true);
 });
 
 test("switching optional details off again while saving cancels their lookups", async t => {

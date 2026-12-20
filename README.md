@@ -4,30 +4,32 @@
 [![CI and Release](https://github.com/MatthewJohnstonDev/decky-library-preview/actions/workflows/release.yml/badge.svg?branch=main)](https://github.com/MatthewJohnstonDev/decky-library-preview/actions/workflows/release.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-Press **R3** on a game in Steam Home or Library to open the inspector. Browse with the D-pad or switch Library tabs to compare games. Press **R3** again to return to the full grid.
+Focus a game in Steam Home or Library and press **R3** on a controller or **F10** on a keyboard to open the inspector. Browse with the D-pad or arrow keys, or switch Library tabs to compare games. The Preview hint follows your input method. Press the shortcut again to return to the full grid.
+
+With a mouse, hover over a game and click **Preview**. Click the shortcut labels to control playback or close the inspector. You can also click the audio badge on a trailer to toggle mute.
 
 > [!NOTE]
 > **Early development:** This plugin started out as a personal project for my own setup, so expect some rough edges and a bit of jank in places. It has not yet been tested across a wide variety of SteamOS devices, screen resolutions, or Linux gaming distros (such as Bazzite). If you hit layout quirks or bugs on your setup, feel free to open an [issue](https://github.com/MatthewJohnstonDev/decky-library-preview/issues).
 
 ## Inspector
 
-**Auto Width** uses about 30% of the screen (384 px on the Deck, 576 px at 1080p), within 280–760 px. New installs start on Auto. Existing installs keep their fixed width. Turn Auto off in Quick Access to choose 280–560 px. Text grows with the inspector when there is enough height.
+In Quick Access, **Auto Width** uses 20–50% of your screen. The default is 30% (384 px on the Deck, 576 px at 1080p). **Maximum Width** caps it at 760 px by default. Adjust the slider or enter a value between 280 and 1,920 px. The inspector stays at least 280 px wide. Turn Auto off to restore your separate fixed width of 280–560 px.
 
-Alongside all-time reviews, Metacritic and HowLongToBeat, the inspector can show the full release date, publisher, the last 30 days of Steam reviews, Valve’s Deck compatibility notes and DLC count. Icons indicate controller support, multiplayer, co-op, Steam Cloud and Remote Play Together. Steam supplies playtime, last played and two-week activity locally, even offline.
+Below the title, labelled rows show **Reviews** (all-time Steam rating, optionally the last 30 days, and Metacritic), **Deck** (Valve’s rating and the ProtonDB tier) and **To beat** (HowLongToBeat). Rows you turn off in **Displayed Details** are left out.
 
-Short screens drop optional rows as space runs out. The first Deck limitation, play history and game features take priority over recent reviews, additional Deck notes and the publisher. The description fills the remaining space, with achievements at the bottom. Opening a game's context menu keeps the inspector on that game until you dismiss the menu or navigate away.
+Trailers use the inspector width and the video's aspect ratio. Very tall videos scale down to leave space for the details. Everything below the player scrolls together. Opening a game's context menu keeps the inspector on that game until you dismiss the menu or navigate away.
 
-In **Displayed Details**, set **Description Auto-Scroll** to Off, Slow, Normal or Fast. Long summaries pause for four seconds before scrolling. **Reduce Motion** keeps text and screenshots still, removes entrance animations and waits for a button press before playing a trailer.
+In **Displayed Details**, set **Details Auto-Scroll** to Off, Slow, Normal or Fast. If the details overflow, scrolling begins after four seconds. Swipe or use the mouse wheel over the details to take over until you change games. **Reduce Motion** keeps text and screenshots still, removes entrance animations and waits for a button press before playing a trailer.
 
 ## Playback
 
 Choose a **Playback Mode** in **Trailers & Media**.
 
 - **Automatic** starts a muted trailer by default after you settle on a game.
-- **On demand** shows artwork first. Press **L3** to start a trailer, then press again to cycle through available media.
-- **Screenshots only** cycles through store screenshots without loading video. Press **L3** to advance manually.
+- **On demand** shows artwork first. Press **L3** or **F11** to start a trailer, then press again to cycle through available media.
+- **Screenshots only** cycles through store screenshots without loading video. Press **L3** or **F11** to advance manually.
 
-Use **Y** to mute or unmute a trailer. The footer shows available actions. You can reassign the buttons in Quick Access.
+Use **Y** or **F5** to mute or unmute a trailer. The footer shows available actions for your current input method. You can reassign controller buttons in Quick Access. Disabling a media shortcut also disables its keyboard key.
 
 ## Offline library
 
@@ -41,7 +43,7 @@ The cache defaults to 128 MB. Choose a limit between 32 and 512 MB, or use **Cle
 
 ## Heroic games
 
-If the Heroic Integration plugin is also installed, Heroic games that it has matched to a Steam release show that release's trailers, description, reviews and HowLongToBeat time. Steam achievements are left out because Heroic copies don't earn them. Unmatched games appear as non-Steam games.
+If the Heroic Integration plugin is also installed, Heroic games that it has matched to a Steam release show that release's trailers, description, reviews and HowLongToBeat time. Unmatched games appear as non-Steam games.
 
 Other non-Steam shortcuts can only be found on HowLongToBeat by the name they have in your library, which may be one you typed. They aren't looked up unless you turn on **Look Up Non-Steam Games** below **HowLongToBeat Time** in Quick Access.
 
@@ -57,7 +59,7 @@ Library Preview has no analytics or telemetry, and nothing is sent to its develo
 | HowLongToBeat | When **HowLongToBeat Time** isn't Off | The game's Steam title, including for Heroic games matched to Steam |
 | HowLongToBeat | When **Look Up Non-Steam Games** is also on | The shortcut's library name, including for matched Heroic games when the Steam title is unavailable |
 
-Playtime, install size and achievements come from Steam on your Deck and aren't sent anywhere. Store details, header artwork and HowLongToBeat times are saved in `~/homebrew/data/decky-library-preview/`, and **Clear Offline Cache** deletes them. Settings are saved in `~/homebrew/settings/decky-library-preview/`. Error logs name games by app ID, not by title.
+Store details, header artwork and HowLongToBeat times are saved in `~/homebrew/data/decky-library-preview/`, and **Clear Offline Cache** deletes them. Settings are saved in `~/homebrew/settings/decky-library-preview/`. Error logs name games by app ID, not by title.
 
 ## Compatibility
 

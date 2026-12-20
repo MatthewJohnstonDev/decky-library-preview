@@ -60,15 +60,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "showOnLibrary": True,
     "splitWidth": 380,
     "autoWidth": True,
+    "autoWidthPercent": 30,
+    "autoWidthMax": 760,
     "showDescription": True,
     "showGenres": False,
-    "showAchievements": True,
     "showMetacritic": True,
     "showCompatibilityBadges": True,
-    "showLibraryStatus": True,
-    "showRecentReviews": True,
-    "showFeatures": True,
-    "showPublisher": True,
+    "showRecentReviews": False,
     "showControlHints": True,
     "maxResolution": 480,
     "hltbDisplay": "main",
@@ -79,7 +77,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
 BLOCK_TAG_RE = re.compile(r"<(?:br\s*/?|/?(?:p|div|li|ul|ol|h[1-6]|tr)[^>]*)>", re.IGNORECASE)
 TAG_RE = re.compile(r"<[^>]+>")
 WHITESPACE_RE = re.compile(r"\s+")
-YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
 TRADEMARK_RE = re.compile(r"[®™©]")
 NON_ALNUM_RE = re.compile(r"[^\w\s]", re.UNICODE)
 NEXT_SCRIPT_RE = re.compile(r'src=["\']([^"\']*\/_next\/static\/chunks\/[^"\']+\.js)["\']')
@@ -206,19 +203,6 @@ def clean_html_text(raw: Optional[str]) -> str:
     return WHITESPACE_RE.sub(" ", stripped).strip()
 
 
-def extract_release_year(release_date_obj: Any) -> Optional[str]:
-    """Extract a 4-digit release year from Steam's release_date object."""
-    if not isinstance(release_date_obj, dict):
-        return None
-    if release_date_obj.get("coming_soon"):
-        return "Coming Soon"
-    date_str = str(release_date_obj.get("date") or "").strip()
-    if not date_str:
-        return None
-    match = YEAR_RE.search(date_str)
-    return match.group(0) if match else date_str
-
-
 def extract_trailers(movies: Any, limit: int = 4) -> List[Dict[str, Optional[str]]]:
     """Extract up to `limit` playable trailers (preferring highlight=True first)."""
     if not isinstance(movies, list) or not movies:
@@ -341,9 +325,7 @@ def parse_steam_responses(
             "shortDescription": "",
             "headerImage": None,
             "genres": [],
-            "releaseYear": None,
             "metacriticScore": None,
-            "developers": [],
             "reviewScoreDesc": None,
             "reviewPercent": None,
             "totalReviews": 0,
@@ -369,17 +351,6 @@ def parse_steam_responses(
         else None
     )
 
-    developers = [
-        str(d) for d in (data.get("developers") or []) if d
-    ][:2]
-
-    release = data.get("release_date")
-    release_date = str(release.get("date") or "").strip() if isinstance(release, dict) else ""
-    publishers = data.get("publishers")
-    categories = data.get("categories")
-    controller = data.get("controller_support")
-    dlc = data.get("dlc")
-
     screenshots: List[str] = []
     for shot in (data.get("screenshots") or [])[:6]:
         if isinstance(shot, dict):
@@ -398,16 +369,7 @@ def parse_steam_responses(
         "headerImage": data.get("header_image")
         or f"https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/header.jpg",
         "genres": genres,
-        "releaseYear": extract_release_year(release),
-        "releaseDate": release_date or None,
-        "publishers": [p.strip() for p in publishers if isinstance(p, str) and p.strip()]
-        if isinstance(publishers, list) else [],
-        "categories": [c["id"] for c in categories if isinstance(c, dict) and type(c.get("id")) is int]
-        if isinstance(categories, list) else [],
-        "controllerSupport": controller if controller in ("full", "partial") else None,
-        "dlcCount": len(dlc) if isinstance(dlc, list) else 0,
         "metacriticScore": metacritic_score,
-        "developers": developers,
         **ratings,
         "protondbTier": protondb_tier,
         "trailer": trailers[0] if trailers else None,
@@ -480,15 +442,14 @@ def parse_store_ratings(
 EXTRA_FIELDS = {
     "reviews": ("reviewScoreDesc", "reviewPercent", "totalReviews", "deckCategory"),
     "protondb": ("protondbTier",),
-    "recent": ("recentReviewPercent", "recentReviewTotal"),
-    "deck": ("deckNotes",),
+    "recent": ("recentReviewPercent",),
 }
 
 
 def keep_saved_extras(fresh: Dict[str, Any], saved: Dict[str, Any]) -> Dict[str, Any]:
     """Carry optional details over from the previous save until they are looked up again.
 
-    New store details arrive without reviews, ProtonDB, recent reviews or Deck notes. Each one is
+    New store details arrive without reviews, ProtonDB or recent reviews. Each one is
     marked as not ready, so it is fetched again, but the saved value stays if that lookup fails.
     """
     merged = dict(fresh)
@@ -518,24 +479,7 @@ def parse_recent_reviews(payload: Dict[str, Any]) -> Dict[str, Any]:
         positive += up
         negative += down
     total = positive + negative
-    return {"recentReviewPercent": positive * 100 // total if total else None,
-            "recentReviewTotal": total}
-
-
-def parse_deck_notes(app_id: int, payload: Dict[str, Any]) -> Dict[str, Any]:
-    results = payload.get("results")
-    if (payload.get("success") != 1 or not isinstance(results, dict)
-            or results.get("appid") != app_id or not isinstance(results.get("resolved_items"), list)):
-        raise ValueError("Missing Deck report")
-    notes = []
-    if results.get("resolved_category") in (1, 2):
-        for item in results["resolved_items"]:
-            if not isinstance(item, dict) or item.get("display_type") not in (1, 2, 3):
-                continue
-            token = item.get("loc_token")
-            if isinstance(token, str) and re.fullmatch(r"#SteamDeckVerified_TestResult_\w+", token):
-                notes.append({"type": item["display_type"], "token": token})
-    return {"deckNotes": notes}
+    return {"recentReviewPercent": positive * 100 // total if total else None}
 
 
 def write_json_atomic(path: Path, data: Any) -> None:
@@ -577,6 +521,10 @@ def _media_settings(raw: Dict[str, Any], merged: Dict[str, Any]) -> None:
     for key, choices in (("descriptionSpeed", (0, 10, 18, 26)), ("cacheLimitMB", (32, 64, 128, 256, 512))):
         if key in raw:
             merged[key] = raw[key] if type(raw[key]) is int and raw[key] in choices else DEFAULT_SETTINGS[key]
+    for key, lower, upper in (("autoWidthPercent", 20, 50), ("autoWidthMax", 280, 1920)):
+        if key in raw:
+            value = raw[key]
+            merged[key] = max(lower, min(upper, value)) if type(value) is int else DEFAULT_SETTINGS[key]
     if "reduceMotion" in raw:
         merged["reduceMotion"] = bool(raw["reduceMotion"])
 
@@ -791,7 +739,7 @@ class Plugin:
             merged["showOnHome"] = bool(new_settings["showOnHome"])
         if "showOnLibrary" in new_settings:
             merged["showOnLibrary"] = bool(new_settings["showOnLibrary"])
-        for key in ("autoWidth", "showRecentReviews", "showFeatures", "showPublisher", "hltbNonSteam"):
+        for key in ("autoWidth", "showRecentReviews", "hltbNonSteam"):
             if key in new_settings:
                 merged[key] = bool(new_settings[key])
         if "splitWidth" in new_settings:
@@ -805,14 +753,10 @@ class Plugin:
             merged["muteShortcut"] = ms if ms in MUTE_SHORTCUTS else "y"
         if "screenshotSlideshow" in new_settings:
             merged["screenshotSlideshow"] = bool(new_settings["screenshotSlideshow"])
-        if "showAchievements" in new_settings:
-            merged["showAchievements"] = bool(new_settings["showAchievements"])
         if "showMetacritic" in new_settings:
             merged["showMetacritic"] = bool(new_settings["showMetacritic"])
         if "showCompatibilityBadges" in new_settings:
             merged["showCompatibilityBadges"] = bool(new_settings["showCompatibilityBadges"])
-        if "showLibraryStatus" in new_settings:
-            merged["showLibraryStatus"] = bool(new_settings["showLibraryStatus"])
         if "showControlHints" in new_settings:
             merged["showControlHints"] = bool(new_settings["showControlHints"])
         if "maxResolution" in new_settings:
@@ -1011,9 +955,6 @@ class Plugin:
             elif kind == "recent":
                 url = f"https://store.steampowered.com/appreviewhistogram/{app_id}?l=english"
                 patch = parse_recent_reviews(await asyncio.to_thread(self._fetch_json_sync, url))
-            elif kind == "deck":
-                url = f"https://store.steampowered.com/saleaction/ajaxgetdeckappcompatibilityreport?nAppID={app_id}&l=english"
-                patch = parse_deck_notes(app_id, await asyncio.to_thread(self._fetch_json_sync, url))
             else:
                 raw = await asyncio.to_thread(self._fetch_protondb_sync, app_id)
                 if not isinstance(raw, dict) or "tier" not in raw:
@@ -1072,7 +1013,7 @@ class Plugin:
             return {}
         if kind == "recent" and not self.settings["showRecentReviews"]:
             return {}
-        if kind in ("protondb", "deck") and not self.settings["showCompatibilityBadges"]:
+        if kind == "protondb" and not self.settings["showCompatibilityBadges"]:
             return {}
         cached, fresh = self._read_cache(app_id)
         if not fresh or not cached or cached.get("status") != "ok":
@@ -1118,9 +1059,7 @@ class Plugin:
                 "shortDescription": "",
                 "headerImage": None,
                 "genres": [],
-                "releaseYear": None,
                 "metacriticScore": None,
-                "developers": [],
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
@@ -1175,9 +1114,7 @@ class Plugin:
                 "shortDescription": "",
                 "headerImage": None,
                 "genres": [],
-                "releaseYear": None,
                 "metacriticScore": None,
-                "developers": [],
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
@@ -1207,9 +1144,7 @@ class Plugin:
                 "shortDescription": "",
                 "headerImage": None,
                 "genres": [],
-                "releaseYear": None,
                 "metacriticScore": None,
-                "developers": [],
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
@@ -1260,9 +1195,7 @@ class Plugin:
                 "shortDescription": "",
                 "headerImage": None,
                 "genres": [],
-                "releaseYear": None,
                 "metacriticScore": None,
-                "developers": [],
                 "reviewScoreDesc": None,
                 "reviewPercent": None,
                 "totalReviews": 0,
@@ -1746,10 +1679,7 @@ class Plugin:
                 if data.get("status") != "ok":
                     progress["failed"] += 1
                 else:
-                    lookups = [self.get_preview_extra(app_id, "recent")]
-                    if data.get("deckCategory") in (1, 2):
-                        lookups.append(self.get_preview_extra(app_id, "deck"))
-                    await asyncio.gather(*lookups)
+                    await self.get_preview_extra(app_id, "recent")
                     header = await self.get_header_art(app_id)
                     if not header:
                         progress["failed"] += 1

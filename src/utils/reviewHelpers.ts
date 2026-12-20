@@ -1,8 +1,6 @@
 import type {
-  AchievementProgress,
   HltbData,
   HltbDisplayMode,
-  LocalAppOverview,
   ShortcutMode,
 } from "../types";
 
@@ -44,13 +42,6 @@ export function getReviewSentiment(
   if (lower.includes("mixed")) return "mixed";
   if (lower.includes("negative")) return "negative";
   return "neutral";
-}
-
-export function formatReviewCount(total: number): string {
-  if (!Number.isFinite(total) || total <= 0) return "";
-  if (total >= 1_000_000) return `${(total / 1_000_000).toFixed(1)}M`;
-  if (total >= 1_000) return `${(total / 1_000).toFixed(1)}K`;
-  return String(total);
 }
 
 export function formatHltbHours(hours: number | null | undefined): string {
@@ -101,41 +92,9 @@ export function formatHltbDisplay(
   return parts.length > 0 ? parts.join(" · ") : null;
 }
 
-export function computeAchievementProgress(
-  achieved: number,
-  total: number
-): AchievementProgress | null {
-  if (!Number.isFinite(total) || total <= 0) {
-    return null;
-  }
-  const safeTotal = Math.floor(total);
-  if (safeTotal <= 0) return null;
-  const safeAchieved = Number.isFinite(achieved)
-    ? Math.max(0, Math.min(safeTotal, Math.floor(achieved)))
-    : 0;
-
-  let percent = 0;
-  if (safeAchieved >= safeTotal) {
-    percent = 100;
-  } else if (safeAchieved > 0) {
-    percent = Math.min(99, Math.round((safeAchieved / safeTotal) * 100));
-  }
-
-  return {
-    achieved: safeAchieved,
-    total: safeTotal,
-    percent,
-  };
-}
-
-export function formatAchievementSummary(
-  progress: AchievementProgress | null | undefined
-): string | null {
-  if (!progress || !Number.isFinite(progress.total) || progress.total <= 0) {
-    return null;
-  }
-  return `${progress.achieved} / ${progress.total} (${progress.percent}%)`;
-}
+export const PREVIEW_KEY = "F10";
+export const MUTE_KEY = "F5";
+export const MEDIA_KEY = "F11";
 
 const SHORTCUT_CODES: Record<ShortcutMode, number | null> = {
   y: 4,     // GamepadButton.OPTIONS
@@ -155,8 +114,9 @@ export function getShortcutButtonCode(mode: ShortcutMode): number | null {
   return SHORTCUT_CODES[mode] ?? null;
 }
 
-export function getShortcutLabel(mode: ShortcutMode): string | null {
-  return SHORTCUT_LABELS[mode] ?? null;
+export function getShortcutLabel(mode: ShortcutMode, keyboardKey?: string): string | null {
+  if (mode === "none") return null;
+  return keyboardKey ?? SHORTCUT_LABELS[mode] ?? null;
 }
 
 export function getMuteShortcutButtonCode(mode: ShortcutMode): number | null {
@@ -165,59 +125,6 @@ export function getMuteShortcutButtonCode(mode: ShortcutMode): number | null {
 
 export function getMuteShortcutLabel(mode: ShortcutMode): string | null {
   return getShortcutLabel(mode);
-}
-
-export function formatPlaytimeCompact(
-  minutes: number | null | undefined
-): string | null {
-  if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes <= 0) {
-    return null;
-  }
-  if (minutes < 60) {
-    return `${Math.round(minutes)}m played`;
-  }
-  const hours = minutes / 60;
-  return `${hours >= 100 ? Math.round(hours) : hours.toFixed(1)}h played`;
-}
-
-export function formatDiskSizeCompact(
-  bytes: number | null | undefined
-): string | null {
-  if (typeof bytes !== "number" || !Number.isFinite(bytes) || bytes <= 0) {
-    return null;
-  }
-  const mb = bytes / (1024 * 1024);
-  if (mb < 1024) {
-    return `${Math.max(1, Math.round(mb))} MB`;
-  }
-  const gb = mb / 1024;
-  if (gb < 1024) {
-    return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1)} GB`;
-  }
-  return `${(gb / 1024).toFixed(1)} TB`;
-}
-
-export function formatLibraryStatusLabel(
-  overview: LocalAppOverview | null | undefined,
-  compact = false,
-): string | null {
-  if (!overview) return null;
-  const parts: string[] = [];
-
-  if (overview.isInstalled) {
-    const size = formatDiskSizeCompact(overview.sizeOnDiskBytes);
-    parts.push(size ? (compact ? size : `Installed · ${size}`) : "Installed");
-  }
-
-  const playtime = formatPlaytimeCompact(overview.minutesPlayedForever);
-  if (playtime) {
-    parts.push(playtime);
-  } else if (!overview.isNonSteam && overview.minutesPlayedForever === 0) {
-    parts.push("Unplayed");
-  }
-
-  if (compact) parts.reverse();
-  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function getDeckBadgeInfo(

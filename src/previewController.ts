@@ -14,7 +14,6 @@ import {
 } from "./styles/previewStyles";
 import {
   DEFAULT_SETTINGS,
-  type AchievementProgress,
   type CardTarget,
   type FocusedCardPrompt,
   type GamePreviewData,
@@ -53,7 +52,6 @@ import {
 import {
   closeSideMenusSafe,
   contextMenuLayer,
-  fetchAppAchievements,
   getCurrentPathname,
   getFocusedGamepadElement,
   getLocalAppOverview,
@@ -65,13 +63,14 @@ import {
 } from "./utils/steamClient";
 import { getPreviewPage, isPreviewAllowedOnRoute } from "./utils/previewRoute";
 import { getHeroicStoreAppId } from "./utils/heroicBridge";
-import { getShortcutButtonCode } from "./utils/reviewHelpers";
+import { getShortcutButtonCode, getShortcutLabel, MEDIA_KEY, MUTE_KEY, PREVIEW_KEY } from "./utils/reviewHelpers";
 import { AsyncLruCache } from "./utils/memoryCache";
 import { getFocusNavController } from "@decky/ui";
 
+// Steam uses this navigation source for keyboard-generated virtual gamepad events.
+const KEYBOARD_SIMULATOR = 2;
+const MOUSE = 3;
 const MAX_MEMORY_CACHE = 80;
-const ACHIEVEMENT_CACHE_TTL_MS = 2 * 60 * 1000;
-const ACHIEVEMENT_NULL_RETRY_TTL_MS = 15 * 1000;
 const STICKY_SWITCH_DEBOUNCE_MS = 180;
 const TRAILER_SETTLE_MS = 220;
 const MEMORY_TTL_MS = 30 * 60 * 1000;
@@ -85,13 +84,13 @@ export interface PreviewOverlayState {
   // The Steam release to show, which differs from activeTarget.appId for matched Heroic shortcuts.
   activeStoreAppId: number | null;
   focusedPrompt: FocusedCardPrompt | null;
+  keyboardActive: boolean;
   sessionOpen: boolean;
   // Steam's context menu is open over the inspector, which keeps its game until it closes.
   menuOpen: boolean;
   activePreview: GamePreviewData | null;
   activeLocalOverview: LocalAppOverview | null;
   activeHltb: HltbData | null;
-  activeAchievements: AchievementProgress | null;
   activeTrailerMuted: boolean | null;
   activeMediaCycleIndex: number;
   deferTrailer: boolean;
@@ -143,12 +142,12 @@ class PreviewController {
     activeTarget: null,
     activeStoreAppId: null,
     focusedPrompt: null,
+    keyboardActive: false,
     sessionOpen: false,
     menuOpen: false,
     activePreview: null,
     activeLocalOverview: null,
     activeHltb: null,
-    activeAchievements: null,
     activeTrailerMuted: null,
     activeMediaCycleIndex: 0,
     deferTrailer: false,
@@ -175,7 +174,7 @@ class PreviewController {
   });
   private extraCache = new AsyncLruCache<string, PreviewExtra>({
     maxEntries: MAX_MEMORY_CACHE * 4,
-    getTtlMs: (patch) => patch.reviewsReady || patch.protondbReady || patch.recentReady || patch.deckReady
+    getTtlMs: (patch) => patch.reviewsReady || patch.protondbReady || patch.recentReady
       ? MEMORY_TTL_MS : RETRY_MS,
   });
   private hltbCache = new AsyncLruCache<string, HltbData>({
@@ -183,12 +182,6 @@ class PreviewController {
     shouldCache: (result) =>
       result.status === "ok" || result.status === "not_found",
   });
-  private achievementCache = new AsyncLruCache<number, AchievementProgress | null>({
-    maxEntries: MAX_MEMORY_CACHE,
-    getTtlMs: (result) =>
-      result === null ? ACHIEVEMENT_NULL_RETRY_TTL_MS : ACHIEVEMENT_CACHE_TTL_MS,
-  });
-
   private trailerTimerId: number | null = null;
   private stickySwitchTimerId: number | null = null;
   private testTimerId: number | null = null;
@@ -452,13 +445,9 @@ class PreviewController {
       if (next.enabled && activeTarget && activeStoreAppId && this.state.activePreview?.status === "ok") {
         if (!previous.showCompatibilityBadges && next.showCompatibilityBadges) {
           void this.loadExtra(activeStoreAppId, "protondb");
-          this.loadDeckNotes(activeStoreAppId);
         }
         if (!previous.showRecentReviews && next.showRecentReviews) {
           void this.loadExtra(activeStoreAppId, "recent");
-        }
-        if (!previous.showAchievements && next.showAchievements && this.state.activeLocalOverview) {
-          void this.loadAchievementsForApp(activeTarget.appId);
         }
       }
       // A lookup the settings blocked runs once they allow it.
@@ -541,6 +530,7 @@ class PreviewController {
     this.currentFocusedMatch = null;
     this.setState({
       portalContainer: null,
+      keyboardActive: false,
       activeTarget: null,
       activeStoreAppId: null,
       focusedPrompt: null,
@@ -548,7 +538,6 @@ class PreviewController {
       activePreview: null,
       activeLocalOverview: null,
       activeHltb: null,
-      activeAchievements: null,
       activeTrailerMuted: null,
       activeMediaCycleIndex: 0,
     });
@@ -646,7 +635,6 @@ class PreviewController {
       activePreview: null,
       activeLocalOverview: null,
       activeHltb: null,
-      activeAchievements: null,
       activeTrailerMuted: null,
       activeMediaCycleIndex: 0,
     });
@@ -660,7 +648,6 @@ class PreviewController {
     this.memoryCache.clear();
     this.extraCache.clear();
     this.hltbCache.clear();
-    this.achievementCache.clear();
   }
 
   private fetchPreviewCached(storeAppId: number): Promise<GamePreviewData> {
@@ -689,14 +676,6 @@ class PreviewController {
     if (this.state.activeTarget === target && generation === this.cacheGeneration &&
         (!cacheOnly || this.state.cachedHeader === undefined)) {
       this.setState({ cachedHeader: header });
-    }
-  }
-
-  private loadDeckNotes(storeAppId: number): void {
-    const { activePreview, activeLocalOverview, settings } = this.state;
-    const category = activePreview?.deckCategory || activeLocalOverview?.deckCategory;
-    if (settings.showCompatibilityBadges && !activePreview?.deckReady && (category === 1 || category === 2)) {
-      void this.loadExtra(storeAppId, "deck");
     }
   }
 
@@ -729,8 +708,6 @@ class PreviewController {
       if (generation === this.cacheGeneration && current?.appId === storeAppId &&
           this.state.activeStoreAppId === storeAppId && Object.keys(patch).length) {
         this.setState({ activePreview: { ...current, ...patch } });
-        // Store ratings supply the category when Steam has no local overview.
-        if (kind === "reviews") this.loadDeckNotes(storeAppId);
       }
     } catch {
       // Optional services must not interrupt playback.
@@ -742,27 +719,6 @@ class PreviewController {
     return this.hltbCache.getOrFetch(cacheKey, () =>
       fetchHltbTime(appId, gameName, this.state.offline)
     );
-  }
-
-  private fetchAchievementsCached(
-    appId: number
-  ): Promise<AchievementProgress | null> {
-    return this.achievementCache.getOrFetch(appId, () =>
-      fetchAppAchievements(appId)
-    );
-  }
-
-  private async loadAchievementsForApp(appId: number): Promise<void> {
-    const generation = this.cacheGeneration;
-    try {
-      const result = await this.fetchAchievementsCached(appId);
-      if (generation === this.cacheGeneration && this.state.settings.showAchievements &&
-          this.state.activeTarget?.appId === appId) {
-        this.setState({ activeAchievements: result });
-      }
-    } catch {
-      // Achievements are a non-blocking enhancement
-    }
   }
 
   private cancelHltbWait(): void {
@@ -817,9 +773,7 @@ class PreviewController {
       shortDescription: "",
       headerImage: null,
       genres: [],
-      releaseYear: null,
       metacriticScore: null,
-      developers: [],
       reviewScoreDesc: null,
       reviewPercent: null,
       totalReviews: 0,
@@ -834,7 +788,6 @@ class PreviewController {
     const withExtras = (preview: GamePreviewData) => ({
       ...preview,
       ...(!preview.recentReady && this.extraCache.get(`${storeAppId}:recent`)),
-      ...(!preview.deckReady && this.extraCache.get(`${storeAppId}:deck`)),
       ...(!preview.reviewsReady && this.extraCache.get(`${storeAppId}:reviews`)),
       ...(!preview.protondbReady && this.extraCache.get(`${storeAppId}:protondb`)),
     });
@@ -850,7 +803,6 @@ class PreviewController {
       cachedHeader: undefined,
       activeLocalOverview: overview,
       activeHltb: null,
-      activeAchievements: null,
       activeTrailerMuted: preserveMute ? this.state.activeTrailerMuted : null,
       activeMediaCycleIndex: 0,
       deferTrailer: preserveMute && this.state.settings.playbackMode === "automatic" &&
@@ -871,10 +823,6 @@ class PreviewController {
       void this.loadHltbForApp(target, storeAppId, localName);
     }
     if (storeAppId === null) return;
-    // Achievements use the library ID, because Heroic copies do not earn the Steam ones.
-    if (this.state.settings.showAchievements && overview) {
-      void this.loadAchievementsForApp(appId);
-    }
 
     try {
       const result = cached ?? await this.fetchPreviewCached(storeAppId);
@@ -901,7 +849,6 @@ class PreviewController {
       if (this.state.settings.showRecentReviews && !preview.recentReady) {
         void this.loadExtra(storeAppId, "recent");
       }
-      this.loadDeckNotes(storeAppId);
     } catch (err) {
       if (this.state.activeTarget !== target || generation !== this.cacheGeneration) return;
       diagnosticsStore.update({ lastError: `fetchGamePreview(${storeAppId}): ${String(err)}` });
@@ -996,7 +943,36 @@ class PreviewController {
       }
     }, 1500);
 
+    // Steam can clear focus as the mouse moves from a card to the footer.
+    let mouseCard: FoundCardMatch | null = null;
+    let mousePath = "";
+    let hoverTimer: number | null = null;
+    const cancelHover = () => {
+      if (hoverTimer !== null) window.clearTimeout(hoverTimer);
+      hoverTimer = null;
+    };
+    const clearMouseCard = () => {
+      cancelHover();
+      mouseCard = null;
+    };
+    // Chromium sends mouseover when the grid scrolls or reflows under a still pointer, and for
+    // touch taps. Only a real move counts as mouse use, until the next D-pad or button press.
+    let pointerMoved = false;
+    let lastPointer: { x: number; y: number } | null = null;
+    const isTouch = (evt: MouseEvent) =>
+      (evt as MouseEvent & { sourceCapabilities?: { firesTouchEvents?: boolean } | null })
+        .sourceCapabilities?.firesTouchEvents === true;
+    const endPointerUse = () => {
+      pointerMoved = false;
+      clearMouseCard();
+    };
+
     const resolveFocusedMatch = (): FoundCardMatch | null => {
+      if (mouseCard) {
+        const match = mousePath === getCurrentPathname(spWin) && findCardElementFromNode(mouseCard.element);
+        if (match && match.element === mouseCard.element && match.appId === mouseCard.appId) return match;
+        mouseCard = null;
+      }
       const activeEl = spDoc.activeElement;
       if (activeEl && activeEl !== spDoc.body) {
         if (rootEl?.contains(activeEl) && this.state.activeTarget) {
@@ -1040,6 +1016,7 @@ class PreviewController {
 
     const isElementStillFocused = (el: HTMLElement): boolean => {
       if (!el.isConnected) return false;
+      if (el === mouseCard?.element) return true;
       const activeEl = spDoc.activeElement;
       if (activeEl && (activeEl === el || el.contains(activeEl))) {
         return true;
@@ -1120,6 +1097,7 @@ class PreviewController {
     const scheduleMatch = (settled?: FoundCardMatch) => {
       const { settings, sessionOpen, activeTarget, focusedPrompt } = this.state;
       if (!settings.enabled) {
+        clearMouseCard();
         observeChanges(false);
         return;
       }
@@ -1149,6 +1127,7 @@ class PreviewController {
         return;
       }
       if (overlay !== "none") {
+        clearMouseCard();
         this.currentFocusedMatch = null;
         if (this.candidateEl || activeTarget || focusedPrompt) {
           this.dismissPreview(!routeAllowed ? "blocked-route" : sideMenu ? "side-menu" : "idle");
@@ -1254,6 +1233,10 @@ class PreviewController {
       });
     }
 
+    const setKeyboardActive = (keyboardActive: boolean) => {
+      if (this.state.keyboardActive !== keyboardActive) this.setState({ keyboardActive });
+    };
+
     const navSubscriptions: Array<{ Unregister: () => void }> = [];
     try {
       const focusNav = getFocusNavController();
@@ -1275,6 +1258,25 @@ class PreviewController {
       }
     } catch {
       // Fallback to DOM observers
+    }
+
+    try {
+      const source = getFocusNavController()?.NavigationSource;
+      const updateSource = (value?: { eActivationSourceType?: number }) => {
+        if (typeof value?.eActivationSourceType === "number") {
+          const sourceType = value.eActivationSourceType;
+          if (sourceType === MOUSE && !mouseCard) {
+            mouseCard = this.currentFocusedMatch;
+            mousePath = getCurrentPathname(spWin);
+          }
+          setKeyboardActive(sourceType === KEYBOARD_SIMULATOR || sourceType === MOUSE);
+        }
+      };
+      updateSource(source?.Value);
+      const sub = source?.Subscribe?.(updateSource);
+      if (typeof sub?.Unregister === "function") navSubscriptions.push(sub);
+    } catch {
+      // Older clients can still switch hints through DOM events.
     }
 
     let observing = false;
@@ -1326,60 +1328,116 @@ class PreviewController {
       if (target && rootEl?.contains(target)) {
         return;
       }
+      clearMouseCard();
+      syncFocusWithRaf();
+    };
+
+    const shortcutsAllowed = () => !this.state.menuOpen &&
+      isPreviewAllowedOnRoute(getCurrentPathname(spWin), this.state.settings) &&
+      !hasBlockingModalOrMenu(spDoc);
+
+    const handleMouseMove = (evt: MouseEvent) => {
+      const previous = lastPointer;
+      lastPointer = { x: evt.screenX, y: evt.screenY };
+      // The first event only gives a starting point, because it may follow a touch or a scroll.
+      if (!isTouch(evt) && previous && (previous.x !== evt.screenX || previous.y !== evt.screenY)) {
+        pointerMoved = true;
+      }
+    };
+
+    const handleMouseOver = (evt: MouseEvent) => {
+      cancelHover();
+      const target = evt.target as Element | null;
+      const { settings, sessionOpen } = this.state;
+      if (!pointerMoved || isTouch(evt) || !target || !settings.enabled || (!sessionOpen && !settings.showTriggerPrompt) ||
+          rootEl.contains(target) || !isPreviewAllowedOnRoute(getCurrentPathname(spWin), settings)) return;
+      // Crossing another game on the way to a button should not change the selection.
+      hoverTimer = window.setTimeout(() => {
+        hoverTimer = null;
+        const match = findCardElementFromNode(target);
+        if (!match || !shortcutsAllowed()) return;
+        mouseCard = match;
+        mousePath = getCurrentPathname(spWin);
+        setKeyboardActive(true);
+        scheduleMatch(match);
+      }, STICKY_SWITCH_DEBOUNCE_MS);
+    };
+
+    const togglePreview = (evt: Event, promptedAppId?: number) => {
+      if (!shortcutsAllowed()) return;
+      const { activeTarget, sessionOpen } = this.state;
+
+      if (activeTarget || sessionOpen) {
+        this.dismissPreview("user-toggled-off", true);
+      } else {
+        const match = resolveFocusedMatch();
+        if (!match || (promptedAppId !== undefined && match.appId !== promptedAppId)) return;
+        this.clearStickyTimers();
+        activateCardTarget(match.element, match.appId, { preserveMute: false });
+        if (!this.state.sessionOpen) return;
+      }
+      evt.preventDefault();
+      evt.stopPropagation();
+    };
+
+    const handleDirection = (evt: Event) => {
+      endPointerUse();
+      const detail = (evt as CustomEvent<{ source?: number }>)?.detail;
+      setKeyboardActive(detail?.source === KEYBOARD_SIMULATOR);
       syncFocusWithRaf();
     };
 
     const handleGamepadButtonDown = (evt: Event) => {
-      // Steam's context menu handles its own buttons.
-      if (!this.state.settings.enabled || this.state.menuOpen || isSideMenuOpen()) {
-        return;
-      }
-      const detail = (evt as CustomEvent<{ button?: number }>).detail;
+      const detail = (evt as CustomEvent<{ button?: number; source?: number }>).detail;
       const buttonCode = detail?.button;
       if (typeof buttonCode !== "number") return;
+      endPointerUse();
+      setKeyboardActive(detail.source === KEYBOARD_SIMULATOR);
 
       const s = this.state.settings;
-
-      // 1. Toggle Inspector Shortcut (e.g. R3): opens instantly or closes active inspector
-      const toggleCode = getShortcutButtonCode(s.toggleShortcut);
-      if (toggleCode !== null && buttonCode === toggleCode) {
-        if (this.state.activeTarget !== null || this.state.sessionOpen) {
-          evt.preventDefault();
-          evt.stopPropagation();
-          this.dismissPreview("user-toggled-off", true);
-          return;
-        }
-        const pathname = getCurrentPathname(spWin);
-        if (
-          isPreviewAllowedOnRoute(pathname, s) &&
-          !hasBlockingModalOrMenu(spDoc)
-        ) {
-          const match = resolveFocusedMatch();
-          if (match) {
-            evt.preventDefault();
-            evt.stopPropagation();
-            this.clearStickyTimers();
-            activateCardTarget(match.element, match.appId, {
-              preserveMute: false,
-            });
-            return;
-          }
-        }
-      }
-
-      if (this.state.activeTarget === null) {
+      if (!s.enabled || this.state.menuOpen || isSideMenuOpen()) return;
+      if (buttonCode === getShortcutButtonCode(s.toggleShortcut)) {
+        togglePreview(evt);
         return;
       }
 
-      const media = mediaState(this.state.activePreview, s, this.state.activeMediaCycleIndex,
+      handleMediaShortcut(evt, buttonCode);
+    };
+
+    const handleMediaShortcut = (evt: Event, input: number | string, repeat = false) => {
+      if (!this.state.activeTarget) return;
+      const media = mediaState(this.state.activePreview, this.state.settings, this.state.activeMediaCycleIndex,
         this.state.deferTrailer, this.state.offline);
-      const cycle = buttonCode === getShortcutButtonCode(media.cycle);
-      const mute = buttonCode === getShortcutButtonCode(media.mute);
-      if (cycle || mute) {
+      const cycle = typeof input === "number"
+        ? input === getShortcutButtonCode(media.cycle) : input === getShortcutLabel(media.cycle, MEDIA_KEY);
+      const mute = typeof input === "number"
+        ? input === getShortcutButtonCode(media.mute) : input === getShortcutLabel(media.mute, MUTE_KEY);
+      if ((!cycle && !mute) || !shortcutsAllowed()) return;
+      evt.preventDefault();
+      evt.stopPropagation();
+      if (repeat) return;
+      if (cycle) this.cycleActiveMedia();
+      else this.toggleActiveTrailerMute();
+    };
+
+    const handleShortcutClick = (evt: MouseEvent) => {
+      if (evt.button !== 0 || evt.defaultPrevented) return;
+      const button = (evt.target as Element | null)?.closest<HTMLButtonElement>("button[data-dlp-action]");
+      if (!button || button.disabled) return;
+      const action = button.dataset.dlpAction;
+      const { activeTarget, focusedPrompt } = this.state;
+      if (action === "preview" && !activeTarget && focusedPrompt) {
+        togglePreview(evt, focusedPrompt.appId);
+      } else if (action === "close" && activeTarget) {
+        togglePreview(evt);
+      } else if (action === "mute" || action === "cycle") {
+        handleMediaShortcut(evt, action === "mute" ? MUTE_KEY : MEDIA_KEY);
+      } else if (action === "open" && activeTarget && shortcutsAllowed()) {
+        const { element, appId } = activeTarget;
+        if (!element.isConnected || extractAppIdFromCard(element) !== appId) return;
         evt.preventDefault();
         evt.stopPropagation();
-        if (cycle) this.cycleActiveMedia();
-        else this.toggleActiveTrailerMute();
+        element.click();
       }
     };
 
@@ -1390,6 +1448,19 @@ class PreviewController {
     };
 
     const handleKeyDown = (evt: KeyboardEvent) => {
+      if (evt.key === PREVIEW_KEY || evt.key === MEDIA_KEY || evt.key === MUTE_KEY) {
+        const target = evt.target as HTMLElement | null;
+        if (evt.defaultPrevented || evt.isComposing || evt.ctrlKey || evt.metaKey ||
+            evt.altKey || evt.shiftKey || target?.isContentEditable ||
+            target?.closest?.('input, textarea, select, [role="textbox"], [role="searchbox"]')) return;
+        setKeyboardActive(true);
+        if (evt.key === PREVIEW_KEY) {
+          if (!evt.repeat) togglePreview(evt);
+        } else {
+          handleMediaShortcut(evt, evt.key, evt.repeat);
+        }
+        return;
+      }
       if (evt.key === "Escape" && this.state.activeTarget !== null && !this.state.menuOpen) {
         this.dismissPreview("dismissed-input", true);
         return;
@@ -1400,21 +1471,27 @@ class PreviewController {
         evt.key === "ArrowLeft" ||
         evt.key === "ArrowRight"
       ) {
+        endPointerUse();
+        setKeyboardActive(true);
         syncFocusWithRaf();
       }
     };
 
     const handleBlur = () => {
+      clearMouseCard();
       this.currentFocusedMatch = null;
       if (this.state.sessionOpen || this.state.focusedPrompt) this.dismissPreview("window-blur");
     };
 
+    rootEl.addEventListener("click", handleShortcutClick, true);
+    spDoc.addEventListener("mousemove", handleMouseMove, { passive: true, capture: true });
+    spDoc.addEventListener("mouseover", handleMouseOver, true);
     spDoc.addEventListener("focusin", handleFocusIn, true);
     spDoc.addEventListener("scroll", handleScroll, true);
     spDoc.addEventListener("wheel", handleScroll, { passive: true, capture: true });
     spDoc.addEventListener("keydown", handleKeyDown as EventListener, true);
     spWin.addEventListener("vgp_onbuttondown", handleGamepadButtonDown, true);
-    spWin.addEventListener("vgp_ondirection", syncFocusWithRaf, true);
+    spWin.addEventListener("vgp_ondirection", handleDirection, true);
     spWin.addEventListener("blur", handleBlur);
     spWin.addEventListener("resize", updateViewport);
     spWin.addEventListener("hashchange", syncFocusWithRaf);
@@ -1459,12 +1536,16 @@ class PreviewController {
       this.chromeResize = null;
       this.chromeMetrics = null;
       this.requestFocusSync = null;
+      clearMouseCard();
+      rootEl.removeEventListener("click", handleShortcutClick, true);
+      spDoc.removeEventListener("mousemove", handleMouseMove, true);
+      spDoc.removeEventListener("mouseover", handleMouseOver, true);
       spDoc.removeEventListener("focusin", handleFocusIn, true);
       spDoc.removeEventListener("scroll", handleScroll, true);
       spDoc.removeEventListener("wheel", handleScroll, true);
       spDoc.removeEventListener("keydown", handleKeyDown as EventListener, true);
       spWin.removeEventListener("vgp_onbuttondown", handleGamepadButtonDown, true);
-      spWin.removeEventListener("vgp_ondirection", syncFocusWithRaf, true);
+      spWin.removeEventListener("vgp_ondirection", handleDirection, true);
       spWin.removeEventListener("offline", syncConnection);
       spWin.removeEventListener("online", syncConnection);
       spWin.removeEventListener("blur", handleBlur);

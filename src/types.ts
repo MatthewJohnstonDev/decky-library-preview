@@ -23,15 +23,13 @@ export interface PluginSettings {
   showOnLibrary: boolean;
   splitWidth: number;
   autoWidth: boolean;
+  autoWidthPercent: number;
+  autoWidthMax: number;
   showDescription: boolean;
   showGenres: boolean;
-  showAchievements: boolean;
   showMetacritic: boolean;
   showCompatibilityBadges: boolean;
-  showLibraryStatus: boolean;
   showRecentReviews: boolean;
-  showFeatures: boolean;
-  showPublisher: boolean;
   showControlHints: boolean;
   maxResolution: TrailerResolution;
   hltbDisplay: HltbDisplayMode;
@@ -57,15 +55,13 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   showOnLibrary: true,
   splitWidth: 380,
   autoWidth: true,
+  autoWidthPercent: 30,
+  autoWidthMax: 760,
   showDescription: true,
   showGenres: false,
-  showAchievements: true,
   showMetacritic: true,
   showCompatibilityBadges: true,
-  showLibraryStatus: true,
-  showRecentReviews: true,
-  showFeatures: true,
-  showPublisher: true,
+  showRecentReviews: false,
   showControlHints: true,
   maxResolution: 480,
   hltbDisplay: "main",
@@ -90,19 +86,12 @@ export type PreviewStatus =
   | "error"
   | "invalid_id";
 
-export type PreviewExtraKind = "reviews" | "protondb" | "recent" | "deck";
+export type PreviewExtraKind = "reviews" | "protondb" | "recent";
 export type PreviewExtra = Partial<Pick<GamePreviewData,
   "reviewScoreDesc" | "reviewPercent" | "totalReviews" | "deckCategory" |
   "protondbTier" | "reviewsReady" | "protondbReady" |
-  "recentReviewPercent" | "recentReviewTotal" | "recentReady" |
-  "deckNotes" | "deckReady"
+  "recentReviewPercent" | "recentReady"
 >>;
-
-/** One line of Valve's Steam Deck test results: `type` 1 is a note, 2 a blocker, 3 a caveat. */
-export interface DeckNote {
-  type: number;
-  token: string;
-}
 
 export interface GamePreviewData {
   stale?: boolean;
@@ -110,30 +99,18 @@ export interface GamePreviewData {
   reviewsReady?: boolean;
   protondbReady?: boolean;
   recentReady?: boolean;
-  deckReady?: boolean;
   appId: number;
   status: PreviewStatus;
   title: string | null;
   shortDescription: string;
   headerImage: string | null;
   genres: string[];
-  releaseYear: string | null;
-  /** Steam's release text, including approximate dates for upcoming games. */
-  releaseDate?: string | null;
   metacriticScore: number | null;
-  developers: string[];
-  publishers?: string[];
-  /** Steam store category IDs, such as 28 for full controller support. */
-  categories?: number[];
-  controllerSupport?: "full" | "partial" | null;
-  dlcCount?: number;
   reviewScoreDesc: string | null;
   reviewPercent: number | null;
   totalReviews: number;
   recentReviewPercent?: number | null;
-  recentReviewTotal?: number;
   deckCategory?: number;
-  deckNotes?: DeckNote[];
   protondbTier?: string | null;
   trailer: TrailerInfo | null;
   trailers?: TrailerInfo[];
@@ -152,27 +129,10 @@ export interface HltbData {
   cached: boolean;
 }
 
-export interface AchievementProgress {
-  achieved: number;
-  total: number;
-  percent: number;
-}
-
 export interface LocalAppOverview {
   appId: number;
   displayName: string;
   isNonSteam: boolean;
-  isInstalled?: boolean;
-  sizeOnDiskBytes?: number;
-  minutesPlayedForever?: number;
-  minutesPlayedTwoWeeks?: number;
-  /** Unix seconds. */
-  lastPlayedAt?: number;
-  /** Unix seconds. */
-  releaseDate?: number;
-  storeCategories?: number[];
-  /** Steam's enum: 1 partial, 2 full. */
-  controllerSupport?: number;
   reviewScoreDesc: string | null;
   reviewPercent: number | null;
   deckCategory?: number;

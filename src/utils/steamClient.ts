@@ -5,14 +5,13 @@ import {
   Navigation,
   Router,
 } from "@decky/ui";
-import type { AchievementProgress, LocalAppOverview } from "../types";
+import type { LocalAppOverview } from "../types";
 import { isNonSteamAppId } from "./appIdExtractor";
-import { computeAchievementProgress, mapSteamReviewScoreToDesc } from "./reviewHelpers";
+import { mapSteamReviewScoreToDesc } from "./reviewHelpers";
 import { sanitizeClassTokens } from "./splitHostCore";
 import { findBlockingOverlay, findOpenContextMenu, layerBelow } from "./steamOverlay";
 
 export {
-  formatReviewCount,
   getReviewSentiment,
   mapSteamReviewScoreToDesc,
   type ReviewSentiment,
@@ -195,10 +194,6 @@ export function getLocalAppTitle(appId: number): string | null {
   }
 }
 
-function nonNegativeInt(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-}
-
 export function getLocalAppOverview(appId: number): LocalAppOverview | null {
   try {
     const { store, overview, displayName } = lookupApp(appId);
@@ -255,29 +250,10 @@ export function getLocalAppOverview(appId: number): LocalAppOverview | null {
     );
     const deckCategory = Number.isFinite(deckCatRaw) && deckCatRaw > 0 ? deckCatRaw : 0;
 
-    const perClient = overview.local_per_client_data ?? overview.GetPerClientData?.("local");
-    const isInstalled = perClient?.installed === true;
-    const sizeRaw = Number(overview.size_on_disk ?? perClient?.bytes_total ?? 0);
-    const sizeOnDiskBytes = Number.isFinite(sizeRaw) && sizeRaw > 0 ? sizeRaw : 0;
-    const minutesRaw = Number(
-      overview.minutes_playtime_forever ?? overview.nPlaytimeForever ?? NaN
-    );
-    const minutesPlayedForever =
-      Number.isFinite(minutesRaw) && minutesRaw >= 0 ? minutesRaw : undefined;
-
     return {
       appId,
       displayName: displayName || `App ${appId}`,
       isNonSteam,
-      isInstalled,
-      sizeOnDiskBytes,
-      minutesPlayedForever,
-      minutesPlayedTwoWeeks: nonNegativeInt(overview.minutes_playtime_last_two_weeks),
-      lastPlayedAt: nonNegativeInt(overview.rt_last_time_played),
-      releaseDate: nonNegativeInt(overview.rt_steam_release_date),
-      storeCategories: Array.isArray(overview.store_category)
-        ? overview.store_category.filter(Number.isInteger) : undefined,
-      controllerSupport: nonNegativeInt(overview.controller_support),
       reviewScoreDesc,
       reviewPercent,
       deckCategory,
@@ -371,70 +347,4 @@ export function contextMenuLayer(doc: Document): number {
   } catch {
     return layerBelow(null);
   }
-}
-
-/**
- * Fetch user achievement completion progress for an owned Steam app from Steam's local stores/client.
- */
-export async function fetchAppAchievements(
-  appId: number
-): Promise<AchievementProgress | null> {
-  if (!Number.isFinite(appId) || appId <= 0 || isNonSteamAppId(appId)) {
-    return null;
-  }
-
-  const g = globalThis as unknown as {
-    appDetailsStore?: {
-      GetAchievements?: (id: number) => { nAchieved?: number; nTotal?: number } | null;
-      RequestAchievements?: (id: number) => Promise<void>;
-    };
-    SteamClient?: {
-      Apps?: {
-        GetMyAchievementsForApp?: (
-          id: string
-        ) => Promise<{ data?: { rgAchievements?: Array<{ bAchieved?: boolean }> } }>;
-      };
-    };
-  };
-
-  try {
-    const cached = g.appDetailsStore?.GetAchievements?.(appId);
-    if (cached && typeof cached.nTotal === "number" && cached.nTotal > 0) {
-      return computeAchievementProgress(cached.nAchieved ?? 0, cached.nTotal);
-    }
-  } catch {
-    // Fallback below
-  }
-
-  try {
-    const steamClient =
-      g.SteamClient ||
-      (resolveSPWindow() as unknown as { SteamClient?: typeof g.SteamClient } | null)
-        ?.SteamClient;
-    const resp = await steamClient?.Apps?.GetMyAchievementsForApp?.(String(appId));
-    const list = resp?.data?.rgAchievements;
-    if (Array.isArray(list) && list.length > 0) {
-      let achieved = 0;
-      for (let i = 0; i < list.length; i += 1) {
-        if (list[i]?.bAchieved) achieved += 1;
-      }
-      return computeAchievementProgress(achieved, list.length);
-    }
-  } catch {
-    // Fallback below
-  }
-
-  try {
-    if (typeof g.appDetailsStore?.RequestAchievements === "function") {
-      await g.appDetailsStore.RequestAchievements(appId);
-      const loaded = g.appDetailsStore?.GetAchievements?.(appId);
-      if (loaded && typeof loaded.nTotal === "number" && loaded.nTotal > 0) {
-        return computeAchievementProgress(loaded.nAchieved ?? 0, loaded.nTotal);
-      }
-    }
-  } catch {
-    // Ignore
-  }
-
-  return null;
 }

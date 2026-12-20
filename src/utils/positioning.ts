@@ -3,6 +3,8 @@ import type { PositionedRect, ViewportSize } from "../types";
 export interface SplitPositionOptions {
   splitWidth?: number;
   autoWidth?: boolean;
+  autoWidthPercent?: number;
+  autoWidthMax?: number;
   topSafeMargin?: number;
   bottomSafeMargin?: number;
 }
@@ -12,8 +14,10 @@ const DEFAULT_BOTTOM_SAFE_MARGIN = 48;
 export const SPLIT_DEFAULT_WIDTH = 380;
 export const SPLIT_MIN_WIDTH = 280;
 export const SPLIT_MAX_WIDTH = 560;
-const AUTO_WIDTH_FRACTION = 0.3;
-export const SPLIT_AUTO_MAX_WIDTH = 760;
+export const AUTO_WIDTH_MIN_PERCENT = 20;
+export const AUTO_WIDTH_MAX_PERCENT = 50;
+export const AUTO_WIDTH_MAX_LIMIT = 1920;
+const DEFAULT_AUTO_WIDTH_MAX = 760;
 // Text stops growing at twice its size on the Deck.
 const MAX_INSPECTOR_SCALE = 2;
 
@@ -35,17 +39,22 @@ export function clampSplitWidth(
 }
 
 /**
- * The inspector width for the settings: a fixed width, or about 30% of the screen when automatic.
+ * The inspector width for the settings: a fixed width or a percentage of the viewport.
  */
 export function resolveSplitWidth(
-  options: { splitWidth?: number; autoWidth?: boolean },
+  options: SplitPositionOptions,
   viewportWidth: number
 ): number {
   if (!options.autoWidth) return clampSplitWidth(options.splitWidth, viewportWidth);
-  const width = Math.round(viewportWidth * AUTO_WIDTH_FRACTION);
+  const percent = options.autoWidthPercent ?? 30;
+  const bounded = Number.isFinite(percent)
+    ? Math.max(AUTO_WIDTH_MIN_PERCENT, Math.min(AUTO_WIDTH_MAX_PERCENT, percent)) : 30;
+  const max = options.autoWidthMax ?? DEFAULT_AUTO_WIDTH_MAX;
+  const limit = Number.isFinite(max) ? Math.min(AUTO_WIDTH_MAX_LIMIT, max) : DEFAULT_AUTO_WIDTH_MAX;
+  const width = Math.round(viewportWidth * bounded / 100);
   return Math.min(
     Math.max(SPLIT_MIN_WIDTH, Number.isFinite(width) ? width : SPLIT_DEFAULT_WIDTH),
-    maxWidthForViewport(viewportWidth, SPLIT_AUTO_MAX_WIDTH)
+    maxWidthForViewport(viewportWidth, limit)
   );
 }
 

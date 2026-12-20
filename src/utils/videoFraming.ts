@@ -17,8 +17,7 @@ export function clampMediaAspectRatio(ratio: number): number {
 }
 
 /**
- * Compute the target CSS aspect-ratio for the .dlp-media container from the video's
- * intrinsic dimensions without scaling or cropping the video itself.
+ * Use the intrinsic ratio even for portrait and ultra-wide videos.
  */
 export function computeMediaAspectRatio(
   videoWidth: number,
@@ -32,7 +31,16 @@ export function computeMediaAspectRatio(
   ) {
     return DEFAULT_MEDIA_ASPECT_RATIO;
   }
-  return clampMediaAspectRatio(videoWidth / videoHeight);
+  return videoWidth / videoHeight;
+}
+
+// Leave room for a few readable lines even on a short display with a portrait trailer.
+const MIN_DETAILS_HEIGHT = 96;
+
+export function mediaFrameSize(width: number, height: number, aspect: number | null) {
+  const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : DEFAULT_MEDIA_ASPECT_RATIO;
+  const frameWidth = Math.min(width, Math.max(0, height - MIN_DETAILS_HEIGHT) * ratio);
+  return { width: frameWidth, height: frameWidth / ratio };
 }
 
 /** HLS levels are ordered by resolution. Keep the smallest rendition that

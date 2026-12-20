@@ -52,25 +52,24 @@ import {
   isNonSteamAppId,
 } from "../src/utils/appIdExtractor.ts";
 import {
-  computeAchievementProgress,
-  formatAchievementSummary,
-  formatDiskSizeCompact,
   formatHltbDisplay,
   formatHltbHours,
-  formatLibraryStatusLabel,
-  formatPlaytimeCompact,
   getDeckBadgeInfo,
   getMuteShortcutButtonCode,
   getMuteShortcutLabel,
   getProtonDbBadgeInfo,
   getShortcutButtonCode,
   getShortcutLabel,
+  MEDIA_KEY,
+  MUTE_KEY,
+  PREVIEW_KEY,
   mapSteamReviewScoreToDesc,
 } from "../src/utils/reviewHelpers.ts";
 import { AsyncLruCache } from "../src/utils/memoryCache.ts";
 import {
   clampMediaAspectRatio,
   computeMediaAspectRatio,
+  mediaFrameSize,
   trailerLevelCap,
 } from "../src/utils/videoFraming.ts";
 import {
@@ -272,30 +271,6 @@ test("formatHltbHours and formatHltbDisplay support all config modes", () => {
   );
 });
 
-test("computeAchievementProgress and formatAchievementSummary compute X/Y and percentage accurately", () => {
-  assert.equal(computeAchievementProgress(0, 0), null);
-  assert.deepEqual(computeAchievementProgress(0, 40), {
-    achieved: 0,
-    total: 40,
-    percent: 0,
-  });
-  assert.deepEqual(computeAchievementProgress(99, 100), {
-    achieved: 99,
-    total: 100,
-    percent: 99,
-  });
-  assert.deepEqual(computeAchievementProgress(150, 50), {
-    achieved: 50,
-    total: 50,
-    percent: 100,
-  });
-  assert.equal(
-    formatAchievementSummary(computeAchievementProgress(12, 24)),
-    "12 / 24 (50%)"
-  );
-  assert.equal(formatAchievementSummary(null), null);
-});
-
 test("Badge helpers and mute shortcut mappings work accurately", () => {
 
   assert.deepEqual(getDeckBadgeInfo(3), { label: "Deck Verified", tone: "verified" });
@@ -357,7 +332,7 @@ test("AsyncLruCache clear prevents in-flight fetches from repopulating stale val
   assert.equal(thirdRes.title, "Stardew Valley");
 });
 
-test("AsyncLruCache expires achievement entries and retries null results sooner", async () => {
+test("AsyncLruCache expires entries and retries null results sooner", async () => {
   let nowMs = 1_000_000;
   const cache = new AsyncLruCache({
     maxEntries: 10,
@@ -432,45 +407,28 @@ test("clampMediaAspectRatio and computeMediaAspectRatio match trailer aspect rat
   assert.equal(computeMediaAspectRatio(16, 16), 16 / 9);
 });
 
-test("Library status and generic shortcut helpers format cleanly", () => {
+test("video height follows the actual inspector width and intrinsic trailer ratio", () => {
+  assert.deepEqual(mediaFrameSize(384, 704, null), { width: 384, height: 216 });
+  assert.deepEqual(mediaFrameSize(640, 624, computeMediaAspectRatio(1280, 720)), { width: 640, height: 360 });
+  assert.deepEqual(mediaFrameSize(560, 520, computeMediaAspectRatio(640, 480)), { width: 560, height: 420 });
+  assert.deepEqual(mediaFrameSize(480, 510, computeMediaAspectRatio(1920, 800)), { width: 480, height: 200 });
+  const tall = mediaFrameSize(640, 624, computeMediaAspectRatio(720, 1280));
+  assert.equal(tall.width / tall.height, 9 / 16);
+  assert.ok(tall.height < 624);
+});
+
+test("keyboard hints follow the actions that are available for the current media", () => {
+  const game = { status: "ok", trailer: { mp4Url: "a" }, screenshots: ["a", "b"] };
+  const labels = media => [getShortcutLabel(media.mute, MUTE_KEY), getShortcutLabel(media.cycle, MEDIA_KEY)];
+  assert.equal(getShortcutLabel("l3", PREVIEW_KEY), "F10");
+  assert.deepEqual(labels(mediaState(game, DEFAULT_SETTINGS, 0)), ["F5", "F11"]);
+  assert.deepEqual(labels(mediaState(game, { ...DEFAULT_SETTINGS, reduceMotion: true }, 0)), [null, "F11"]);
+  assert.deepEqual(labels(mediaState(game, DEFAULT_SETTINGS, 0, false, true)), [null, null]);
+});
+
+test("generic shortcut helpers format cleanly", () => {
   assert.equal(getShortcutButtonCode("r3"), 16);
   assert.equal(getShortcutLabel("r3"), "R3");
-  assert.equal(formatLibraryStatusLabel({ isNonSteam: false }, true), null);
-  assert.equal(formatLibraryStatusLabel({ isInstalled: true, minutesPlayedForever: 150,
-    sizeOnDiskBytes: 512 * 1024 * 1024 }, true), "2.5h played · 512 MB");
-  assert.equal(formatPlaytimeCompact(0), null);
-  assert.equal(formatPlaytimeCompact(35), "35m played");
-  assert.equal(formatPlaytimeCompact(150), "2.5h played");
-  assert.equal(formatDiskSizeCompact(18.5 * 1024 * 1024 * 1024), "18.5 GB");
-
-  assert.equal(
-    formatLibraryStatusLabel({
-      appId: 413150,
-      displayName: "Stardew Valley",
-      isNonSteam: false,
-      isInstalled: true,
-      sizeOnDiskBytes: 640 * 1024 * 1024,
-      minutesPlayedForever: 0,
-      reviewScoreDesc: null,
-      reviewPercent: null,
-      artworkCandidates: [],
-    }),
-    "Installed · 640 MB · Unplayed"
-  );
-  assert.equal(
-    formatLibraryStatusLabel({
-      appId: 1245620,
-      displayName: "Elden Ring",
-      isNonSteam: false,
-      isInstalled: false,
-      sizeOnDiskBytes: 0,
-      minutesPlayedForever: 630,
-      reviewScoreDesc: null,
-      reviewPercent: null,
-      artworkCandidates: [],
-    }),
-    "10.5h played"
-  );
 });
 
 test("buildSplitActiveCss never shifts relative containers off-screen with right offset", () => {
@@ -936,7 +894,6 @@ test("the preview goes just under the layer that paints Steam's context menu", (
 });
 
 import { inspectorScale, resolveSplitWidth } from "../src/utils/positioning.ts";
-import { activityLabel, deckReasons, detailCapacity, gameFeatures, releaseLabel } from "../src/utils/gameDetails.ts";
 
 test("Auto width follows screen size and scales type without changing fixed widths", () => {
   for (const [width, expected] of [[800, 280], [1280, 384], [1920, 576], [3840, 760]]) {
@@ -953,43 +910,20 @@ test("Auto width follows screen size and scales type without changing fixed widt
   assert.equal(inspectorScale(900), 2);
 });
 
-test("optional rows leave three lines for the description and use available space when hidden", () => {
-  for (const scale of [1, 1.5, 2]) {
-    assert.equal(detailCapacity(50 * scale, scale, true), 0);
-    assert.equal(detailCapacity(107 * scale, scale, true), 1);
-    assert.equal(detailCapacity(108 * scale, scale, true), 2);
-    assert.equal(detailCapacity(112 * scale, scale, false), 5);
+test("the percentage slider sizes the card and Steam split together without changing fixed width", () => {
+  const options = { autoWidth: true, autoWidthPercent: 37, splitWidth: 460 };
+  for (const width of [1280, 1366, 1920]) {
+    const expected = Math.round(width * .37);
+    const pos = computeSplitInspectorPosition({ width, height: 800 }, options);
+    assert.equal(pos.width, expected);
+    assert.equal(pos.left, width - resolveSplitWidth(options, width));
   }
-});
-
-test("local play history handles midnight, missing timestamps, unplayed games and two-week totals", () => {
-  const now = new Date(2026, 2, 30, 0, 10);
-  const lastPlayedAt = new Date(2026, 2, 27, 23, 50).getTime() / 1000;
-  assert.equal(activityLabel({ lastPlayedAt, minutesPlayedTwoWeeks: 90 }, now), "Last played 3 days ago · 1.5h in past 2 weeks");
-  assert.equal(activityLabel({ lastPlayedAt: now / 1000 - 900, minutesPlayedTwoWeeks: 8 }, now), "Last played yesterday · 8m in past 2 weeks");
-  assert.equal(activityLabel({ lastPlayedAt: now / 1000 }, now), "Last played today");
-  assert.equal(activityLabel({ lastPlayedAt: 0, minutesPlayedTwoWeeks: 0 }, now), "");
-  assert.equal(activityLabel({ lastPlayedAt: 4294967295 }, now), "");
-});
-
-test("features and dates fall back to Steam when a cached preview lacks new fields", () => {
-  const local = { storeCategories: [1, 9, 18, 23, 44], releaseDate: 1456444800 };
-  assert.deepEqual(gameFeatures({}, local), { controller: "partial", multiplayer: true, coOp: true,
-    cloud: true, remote: true, dlc: 0 });
-  assert.equal(gameFeatures({ categories: [28] }, local).controller, "full");
-  assert.equal(gameFeatures({ controllerSupport: "partial", dlcCount: 3 }, null).dlc, 3);
-  assert.equal(releaseLabel({ releaseDate: "26 Feb, 2016" }, local), "26 Feb, 2016");
-  assert.match(releaseLabel({}, local), /2016/);
-  assert.equal(releaseLabel({ releaseYear: "2015" }, null), "2015");
-  assert.equal(releaseLabel({ releaseYear: "Coming Soon" }, local), "Coming Soon");
-});
-
-test("Deck notes prioritize blockers and use Steam's localizer for unfamiliar results", t => {
-  const note = (type, name) => ({ type, token: "#SteamDeckVerified_TestResult_" + name });
-  const notes = [note(1, "NewResult"), note(3, "InterfaceTextIsNotLegible"),
-    note(2, "UnsupportedAntiCheatConfiguration"), note(3, "InterfaceTextIsNotLegible"), note(4, "Passed")];
-  assert.deepEqual(deckReasons(notes), ["Unsupported anti-cheat", "Small text"]);
-  globalThis.LocalizationManager = { LocalizeString: token => token.endsWith("NewResult") ? "New note" : token };
-  t.after(() => { delete globalThis.LocalizationManager; });
-  assert.deepEqual(deckReasons(notes), ["Unsupported anti-cheat", "Small text", "New note"]);
+  assert.equal(resolveSplitWidth({ ...options, autoWidth: false }, 1280), 460);
+  assert.equal(resolveSplitWidth({ ...options, autoWidthMax: 1023 }, 3840), 1023);
+  assert.equal(resolveSplitWidth({ ...options, autoWidthMax: 1920 }, 3840), 1421);
+  assert.equal(resolveSplitWidth({ ...options, autoWidthMax: 180 }, 1280), 280);
+  assert.equal(resolveSplitWidth({ ...options, autoWidthMax: NaN }, 3840), 760);
+  assert.equal(resolveSplitWidth({ ...options, autoWidthPercent: 1 }, 1600), 320);
+  assert.equal(resolveSplitWidth({ ...options, autoWidthPercent: 90 }, 1280), 640);
+  assert.equal(resolveSplitWidth({ ...options, autoWidthPercent: NaN }, 1280), 384);
 });

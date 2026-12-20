@@ -5,7 +5,8 @@ import {
   previewController,
   type PreviewOverlayState,
 } from "../previewController";
-import { getShortcutLabel } from "../utils/reviewHelpers";
+import { getShortcutLabel, PREVIEW_KEY } from "../utils/reviewHelpers";
+import { ShortcutButton } from "./ShortcutButton";
 import { PreviewCard } from "./PreviewCard";
 
 interface ErrorBoundaryState {
@@ -61,12 +62,12 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
       <PreviewErrorBoundary>
         <PreviewCard
           target={state.activeTarget}
+          keyboardActive={state.keyboardActive}
           storeAppId={state.activeStoreAppId}
           viewport={state.viewport}
           preview={state.activePreview}
           localOverview={state.activeLocalOverview}
           hltb={state.activeHltb}
-          achievements={state.activeAchievements}
           trailerMutedOverride={state.activeTrailerMuted}
           mediaCycleIndex={state.activeMediaCycleIndex}
           deferTrailer={state.deferTrailer}
@@ -82,13 +83,12 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
     );
   }
 
-  const toggleLabel = getShortcutLabel(state.settings.toggleShortcut);
+  const toggleLabel = getShortcutLabel(state.settings.toggleShortcut, state.keyboardActive ? PREVIEW_KEY : undefined);
   if (state.focusedPrompt && state.settings.showTriggerPrompt && toggleLabel) {
     if (state.footerHintsSlot) {
       return (
         <div
           className={`dlp-footer-bar-hints${state.settings.reduceMotion ? " dlp-reduce-motion" : ""}`}
-          aria-hidden="true"
           style={{
             left: `${state.footerHintsSlot.left}px`,
             top: `${state.footerHintsSlot.top}px`,
@@ -96,21 +96,19 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
             height: `${state.footerHintsSlot.height}px`,
           }}
         >
-          <span className="dlp-footer-bar-item">
-            <span className="dlp-footer-bar-key">{toggleLabel}</span>
-            <span>Preview</span>
-          </span>
+          <ShortcutButton action="preview" shortcut={toggleLabel} variant="footer">Preview</ShortcutButton>
         </div>
       );
     }
 
     return (
-      <div className={`dlp-prompt-pill${state.settings.reduceMotion ? " dlp-reduce-motion" : ""}`} aria-hidden="true">
-        <span className="dlp-badge-key">{toggleLabel}</span>
-        <span>Preview</span>
-        {state.focusedPrompt.title && (
-          <span className="dlp-prompt-title">· {state.focusedPrompt.title}</span>
-        )}
+      <div className={state.settings.reduceMotion ? "dlp-reduce-motion" : undefined}>
+        <ShortcutButton action="preview" shortcut={toggleLabel} variant="prompt">
+          Preview
+          {state.focusedPrompt.title && (
+            <span className="dlp-prompt-title"> · {state.focusedPrompt.title}</span>
+          )}
+        </ShortcutButton>
       </div>
     );
   }

@@ -1,8 +1,8 @@
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useLayoutEffect, useRef, useState } from "react";
 
-interface AutoScrollDescriptionProps {
-  text: string;
-  resetKey: string | number;
+interface AutoScrollDetailsProps {
+  children: React.ReactNode;
+  menuOpen: boolean;
   active: boolean;
   speed: number;
 }
@@ -15,19 +15,16 @@ const MIN_OVERFLOW_PX = 4;
 
 type ScrollMaskState = "none" | "top" | "mid" | "bottom";
 
-/**
- * Displays the game description using all remaining vertical space in the split inspector.
- * When the text exceeds the available height, smoothly auto-scrolls down at a gentle reading
- * pace, pauses at the bottom, and gently fades back to the top in a loop.
- */
-export const AutoScrollDescription: React.FC<AutoScrollDescriptionProps> = ({
-  text,
-  resetKey,
+// The player stays fixed while the entire body moves. Remount for each new game.
+export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
+  children,
+  menuOpen,
   active,
   speed,
 }) => {
   const viewportRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLParagraphElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const manual = useRef(false);
   const [overflowPx, setOverflowPx] = useState(0);
   const [maskState, setMaskState] = useState<ScrollMaskState>("none");
 
@@ -58,16 +55,17 @@ export const AutoScrollDescription: React.FC<AutoScrollDescriptionProps> = ({
     ro.observe(viewportEl);
     ro.observe(contentEl);
     return () => ro.disconnect();
-  }, [text, resetKey]);
+  }, []);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const viewportEl = viewportRef.current;
     const contentEl = contentRef.current;
-    if (!contentEl) return;
+    if (!viewportEl || !contentEl) return;
 
     contentEl.style.transform = "translate3d(0, 0, 0)";
     contentEl.style.opacity = "1";
 
-    if (!active || overflowPx <= MIN_OVERFLOW_PX || typeof contentEl.animate !== "function") {
+    if (!active || manual.current || overflowPx <= MIN_OVERFLOW_PX || typeof contentEl.animate !== "function") {
       setMaskState("none");
       return;
     }
@@ -107,25 +105,46 @@ export const AutoScrollDescription: React.FC<AutoScrollDescriptionProps> = ({
         FADE_IN_MS, 0, startCycle);
     }
 
-    startCycle();
-    return () => {
-      if (animation) {
-        animation.onfinish = null;
-        animation.cancel();
-      }
+    const cancel = () => {
+      if (!animation) return;
+      animation.onfinish = null;
+      animation.cancel();
+      animation = undefined;
     };
-  }, [active, speed, overflowPx, text, resetKey]);
+
+    // Hand the current reading position to native scrolling until the game changes.
+    const takeOver = () => {
+      if (!animation) return;
+      manual.current = true;
+      const offset = viewportEl.getBoundingClientRect().top - contentEl.getBoundingClientRect().top;
+      cancel();
+      viewportEl.scrollTop = offset;
+      setMaskState("none");
+    };
+
+    startCycle();
+    viewportEl.addEventListener("wheel", takeOver, { passive: true });
+    viewportEl.addEventListener("touchstart", takeOver, { passive: true });
+    return () => {
+      cancel();
+      viewportEl.removeEventListener("wheel", takeOver);
+      viewportEl.removeEventListener("touchstart", takeOver);
+    };
+  }, [active, speed, overflowPx]);
 
   const viewportClass =
     maskState === "none"
-      ? "dlp-desc-scroll-viewport"
-      : `dlp-desc-scroll-viewport dlp-desc-mask-${maskState}`;
+      ? "dlp-details-viewport"
+      : `dlp-details-viewport dlp-details-mask-${maskState}`;
 
   return (
-    <div ref={viewportRef} className={viewportClass}>
-      <p ref={contentRef} className="dlp-description dlp-description-split">
-        {text}
-      </p>
+    <div
+      ref={viewportRef}
+      className={viewportClass}
+      style={{ pointerEvents: overflowPx && !menuOpen ? "auto" : "none" }}
+      onMouseDown={event => event.preventDefault()}
+    >
+      <div ref={contentRef} className="dlp-body">{children}</div>
     </div>
   );
 };

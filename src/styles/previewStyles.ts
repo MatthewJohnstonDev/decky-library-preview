@@ -14,6 +14,52 @@ export const PREVIEW_STYLES = `
   font-family: "Motiva Sans", "Segoe UI", Arial, sans-serif;
 }
 
+/* Only the controls take clicks. Empty space still belongs to Steam. */
+.dlp-action {
+  appearance: none;
+  padding: 0;
+  margin: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+  cursor: pointer;
+  pointer-events: auto;
+}
+
+.dlp-action:disabled { pointer-events: none; }
+
+.dlp-action:hover, .dlp-action:focus-visible {
+  color: #fff;
+  background-color: #3d5267;
+}
+
+.dlp-action:active { background-color: #1a77ac; }
+
+.dlp-keycap {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  box-sizing: border-box;
+  min-width: 2em;
+  padding: 0 .8ch;
+  border: 2px solid #fff;
+  border-bottom-color: #898c90;
+  border-radius: .2em;
+  background: #fff;
+  color: #23262e;
+  font-family: inherit;
+  font-size: calc(10px * var(--dlp-scale, 1));
+  font-weight: 800;
+  letter-spacing: normal;
+  line-height: 1.7;
+  text-transform: none;
+}
+
 .dlp-prompt-pill {
   position: fixed;
   right: 22px;
@@ -31,7 +77,6 @@ export const PREVIEW_STYLES = `
   font-size: 11.5px;
   font-weight: 600;
   letter-spacing: 0.01em;
-  pointer-events: none !important;
   opacity: 0;
   transform: translateY(6px);
   animation: dlp-prompt-enter 160ms ease forwards;
@@ -40,6 +85,9 @@ export const PREVIEW_STYLES = `
 .dlp-prompt-title {
   color: #93a4b8;
   font-weight: 500;
+}
+
+.dlp-prompt-pill > span:last-child {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -70,7 +118,7 @@ export const PREVIEW_STYLES = `
 .dlp-card-split {
   border-radius: 0;
   border: none;
-  border-left: 1px solid rgba(255, 255, 255, 0.12);
+  box-sizing: border-box;
   background: linear-gradient(180deg, #171e2b 0%, #0e131d 100%);
   box-shadow: -14px 0 36px rgba(0, 0, 0, 0.45);
   transform: translateX(16px);
@@ -99,13 +147,11 @@ export const PREVIEW_STYLES = `
 
 .dlp-media {
   position: relative;
-  width: 100%;
-  aspect-ratio: 16 / 9;
+  align-self: center;
   background: #0b0e14;
   overflow: hidden;
   flex: 0 0 auto;
   min-height: 0;
-  max-height: 45%;
 }
 
 .dlp-poster {
@@ -167,7 +213,7 @@ export const PREVIEW_STYLES = `
   transition: opacity 320ms ease;
 }
 
-.dlp-trailer-badge.dlp-trailer-badge-faded {
+.dlp-trailer-badge.dlp-trailer-badge-faded:not(:hover) {
   opacity: 0;
 }
 
@@ -180,9 +226,9 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-body {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 0;
+  box-sizing: border-box;
+  min-height: 100%;
+  overflow-wrap: anywhere;
   padding: calc(15px * var(--dlp-scale)) min(5%, calc(18px * var(--dlp-scale))) calc(16px * var(--dlp-scale));
   display: flex;
   flex-direction: column;
@@ -191,7 +237,7 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-body-top {
-  flex: 1 1 0;
+  flex: 1 0 auto;
   display: flex;
   flex-direction: column;
   gap: calc(10px * var(--dlp-scale));
@@ -212,99 +258,95 @@ export const PREVIEW_STYLES = `
   font-weight: 700;
   line-height: 1.22;
   color: #ffffff;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
 }
 
-.dlp-subtitle {
-  display: flex;
-  gap: 0.3em;
-  line-height: 1.3;
-  font-size: calc(11.5px * var(--dlp-scale, 1));
-  font-weight: 500;
-  color: #8b9bb0;
-  margin-top: -4px;
-  overflow: hidden;
-  text-overflow: ellipsis;
+.dlp-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: baseline;
+  gap: calc(8px * var(--dlp-scale)) calc(12px * var(--dlp-scale));
+  margin: 0;
+  font-size: calc(12px * var(--dlp-scale, 1));
+  line-height: 1.4;
+  color: #b7c5d3;
+}
+
+.dlp-facts:not(:last-child) {
+  padding-bottom: calc(11px * var(--dlp-scale));
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.dlp-fact-label {
+  font-size: calc(9.5px * var(--dlp-scale, 1));
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
   white-space: nowrap;
+  color: #6f8399;
 }
 
-.dlp-stat-strip {
+.dlp-fact {
+  display: flex;
+  flex-direction: column;
+  gap: calc(3px * var(--dlp-scale));
+  min-width: 0;
+  margin: 0;
+}
+
+.dlp-fact-line {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 5px 7px;
-  font-size: calc(12px * var(--dlp-scale, 1));
-  line-height: 1.3;
-  color: #b7c5d3;
+  gap: 4px 7px;
 }
 
-.dlp-subtitle > span:first-child {
-  overflow: hidden;
-  text-overflow: ellipsis;
+.dlp-fact-sub {
+  color: #93a7bc;
 }
 
-.dlp-subtitle > span + span {
-  flex-shrink: 0;
+.dlp-fact > .dlp-shimmer {
+  align-self: stretch;
 }
 
-.dlp-details {
+.dlp-chip {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border-radius: 3px;
+  font-size: calc(10.5px * var(--dlp-scale, 1));
+  font-weight: 700;
+  line-height: 1.7;
+  white-space: nowrap;
+}
+
+.dlp-deck-verified { background: rgba(89, 191, 64, 0.16); color: #84d96d; }
+.dlp-deck-playable { background: rgba(240, 180, 41, 0.16); color: #f0c45a; }
+.dlp-deck-unsupported { background: rgba(255, 255, 255, 0.08); color: #aab4bf; }
+.dlp-proton-platinum { background: rgba(220, 238, 255, 0.13); color: #dceeff; }
+.dlp-proton-gold { background: rgba(243, 215, 107, 0.14); color: #f3d76b; }
+.dlp-proton-silver { background: rgba(207, 214, 221, 0.12); color: #cfd6dd; }
+.dlp-proton-bronze { background: rgba(214, 141, 70, 0.16); color: #e3a46a; }
+.dlp-proton-borked { background: rgba(217, 76, 76, 0.16); color: #f08a7c; }
+.dlp-proton-native { background: rgba(89, 191, 64, 0.16); color: #84d96d; }
+
+.dlp-review-period {
+  color: #8f9ead;
+}
+
+.dlp-description-loading {
   display: flex;
   flex-direction: column;
-  flex: 1 1 0;
-  min-height: 0;
-  gap: calc(8px * var(--dlp-scale));
-  font-size: calc(12px * var(--dlp-scale, 1));
-  color: #b7c5d3;
-}
-
-.dlp-details > .dlp-detail {
-  flex: none;
-  height: calc(16px * var(--dlp-scale));
-  line-height: calc(16px * var(--dlp-scale));
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  overflow: hidden;
-}
-
-.dlp-features, .dlp-features span, .dlp-recent {
-  display: flex;
-  align-items: center;
-  gap: 0.45em;
-}
-
-.dlp-recent { order: -2; }
-.dlp-deck-note { order: -1; }
-
-.dlp-features {
-  gap: 0.65em;
-  color: #c2d7eb;
-}
-
-.dlp-features svg {
-  font-size: 1.15em;
-  color: #88bde2;
-  flex-shrink: 0;
-}
-
-.dlp-deck-note strong {
-  color: #e4c78c;
-}
-
-.dlp-publisher {
-  color: #9baec2;
+  gap: 6px;
 }
 
 /* Save vertical space when a wide fixed inspector leaves little room below the trailer. */
 .dlp-wide .dlp-body { padding-block: 10px; gap: 8px; }
 .dlp-wide .dlp-body-top { gap: 7px; }
-.dlp-compact .dlp-media { max-height: 32%; }
-.dlp-compact .dlp-title { -webkit-line-clamp: 1; }
+.dlp-wide .dlp-facts { row-gap: 6px; }
 .dlp-compact .dlp-body { padding-block: 8px; gap: 6px; }
 .dlp-compact .dlp-body-top { gap: 5px; }
-.dlp-compact .dlp-subtitle { margin-top: 0; }
+.dlp-compact .dlp-facts { row-gap: 4px; }
+.dlp-compact .dlp-facts:not(:last-child) { padding-bottom: 7px; }
 
 .dlp-offline {
   flex-shrink: 0;
@@ -312,16 +354,8 @@ export const PREVIEW_STYLES = `
   color: #aebdce;
 }
 
-.dlp-play-stats .dlp-hltb-text + .dlp-library-status::before {
-  content: "·";
-  margin-right: 7px;
-  color: rgba(255, 255, 255, 0.24);
-  font-weight: 700;
-}
-
 .dlp-review-text {
   display: inline-flex;
-  flex: 1;
   min-width: 0;
   align-items: center;
   gap: 4px;
@@ -349,11 +383,6 @@ export const PREVIEW_STYLES = `
 .dlp-review-neutral {
   color: #9ba8b6;
   font-weight: 600;
-}
-
-.dlp-review-count {
-  font-weight: 500;
-  color: #8f9ead;
 }
 
 .dlp-metacritic {
@@ -384,23 +413,9 @@ export const PREVIEW_STYLES = `
   white-space: normal;
 }
 
-.dlp-library-status {
-  color: #93a7bc;
-  font-weight: 500;
-}
-
-.dlp-play-stats {
-  flex-wrap: nowrap;
-  flex-shrink: 0;
-}
-
-.dlp-play-stats .dlp-library-status {
-  min-width: 0;
-}
-
 .dlp-genre-row {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
 }
@@ -417,14 +432,20 @@ export const PREVIEW_STYLES = `
   line-height: 1.35;
 }
 
-.dlp-desc-scroll-viewport {
-  flex: 1 1 auto;
+.dlp-details-viewport {
+  flex: 1 1 0;
   min-height: 0;
-  overflow: hidden;
-  position: relative;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  overflow-anchor: none;
+  touch-action: pan-y;
+  scrollbar-width: none;
 }
 
-.dlp-desc-mask-top {
+.dlp-details-viewport::-webkit-scrollbar { display: none; }
+
+.dlp-details-mask-top {
   -webkit-mask-image: linear-gradient(
     to bottom,
     #000 0%,
@@ -439,7 +460,7 @@ export const PREVIEW_STYLES = `
   );
 }
 
-.dlp-desc-mask-mid {
+.dlp-details-mask-mid {
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
@@ -456,7 +477,7 @@ export const PREVIEW_STYLES = `
   );
 }
 
-.dlp-desc-mask-bottom {
+.dlp-details-mask-bottom {
   -webkit-mask-image: linear-gradient(
     to bottom,
     transparent 0%,
@@ -479,61 +500,6 @@ export const PREVIEW_STYLES = `
   line-height: 1.54;
   color: #d2dce6;
   padding-bottom: 4px;
-  will-change: transform, opacity;
-}
-
-.dlp-footer-stack {
-  flex: 0 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.dlp-achievements {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  font-size: calc(10.5px * var(--dlp-scale, 1));
-  color: #b4c4d6;
-}
-
-.dlp-ach-label {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  white-space: nowrap;
-  font-weight: 600;
-}
-
-.dlp-ach-bar {
-  flex: 1 1 auto;
-  height: 4px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.11);
-  overflow: hidden;
-  min-width: 48px;
-}
-
-.dlp-ach-fill {
-  height: 100%;
-  border-radius: 999px;
-  background: linear-gradient(90deg, #4b9ce2 0%, #66c0f4 100%);
-  transition: width 220ms ease;
-}
-
-.dlp-ach-percent {
-  color: #66c0f4;
-  font-weight: 800;
-  white-space: nowrap;
-}
-
-.dlp-ach-complete .dlp-ach-label,
-.dlp-ach-complete .dlp-ach-percent {
-  color: #ffd75e;
-}
-
-.dlp-ach-complete .dlp-ach-fill {
-  background: linear-gradient(90deg, #e6b800 0%, #ffd75e 100%);
 }
 
 .dlp-hints-bar {
@@ -548,6 +514,8 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-hint-item {
+  padding: 3px 4px;
+  margin: -3px -4px;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -600,6 +568,8 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-footer-bar-item {
+  padding: 5px 6px;
+  margin: 0 -6px;
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -624,92 +594,9 @@ export const PREVIEW_STYLES = `
   box-sizing: border-box;
 }
 
-.dlp-compat-overlay {
-  position: absolute;
-  left: 9px;
-  bottom: 9px;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  pointer-events: none;
-}
-
-.dlp-deck-badge {
-  font-size: calc(12px * var(--dlp-scale, 1));
-  width: calc(23px * var(--dlp-scale, 1));
-  height: calc(23px * var(--dlp-scale, 1));
-  border-radius: 50%;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  border: 1.5px solid rgba(11, 14, 20, 0.85);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
-}
-
-.dlp-deck-badge svg, .dlp-proton-badge svg, .dlp-trailer-badge svg {
+.dlp-trailer-badge svg {
   width: auto;
   height: 1.1em;
-}
-
-.dlp-deck-badge-verified {
-  background: #59bf40;
-}
-
-.dlp-deck-badge-playable {
-  background: #f0b429;
-}
-
-.dlp-deck-badge-unsupported {
-  background: #4b535e;
-}
-
-.dlp-proton-badge {
-  height: calc(23px * var(--dlp-scale, 1));
-  padding: 0 8px 0 6px;
-  border-radius: 999px;
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  font-size: calc(9.5px * var(--dlp-scale, 1));
-  font-weight: 800;
-  letter-spacing: 0.04em;
-  line-height: 1;
-  text-transform: uppercase;
-  border: 1px solid rgba(11, 14, 20, 0.72);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.65);
-  box-sizing: border-box;
-}
-
-.dlp-proton-platinum {
-  background: linear-gradient(135deg, #dceeff 0%, #a5bed8 100%);
-  color: #0e141b;
-}
-
-.dlp-proton-gold {
-  background: linear-gradient(135deg, #f3d76b 0%, #cfa832 100%);
-  color: #0e141b;
-}
-
-.dlp-proton-silver {
-  background: linear-gradient(135deg, #cfd6dd 0%, #99a3ad 100%);
-  color: #0e141b;
-}
-
-.dlp-proton-bronze {
-  background: linear-gradient(135deg, #d68d46 0%, #b36624 100%);
-  color: #ffffff;
-}
-
-.dlp-proton-borked {
-  background: linear-gradient(135deg, #d94c4c 0%, #a82828 100%);
-  color: #ffffff;
-}
-
-.dlp-proton-native {
-  background: linear-gradient(135deg, #59bf40 0%, #3d9a2b 100%);
-  color: #ffffff;
 }
 
 .dlp-shimmer {
@@ -726,7 +613,7 @@ export const PREVIEW_STYLES = `
 }
 
 .dlp-reduce-motion.dlp-footer-bar-hints,
-.dlp-reduce-motion.dlp-prompt-pill,
+.dlp-reduce-motion .dlp-prompt-pill,
 .dlp-reduce-motion.dlp-card,
 .dlp-reduce-motion .dlp-shimmer {
   animation: none;

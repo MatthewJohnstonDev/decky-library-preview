@@ -8,6 +8,8 @@ import {
   ToggleField,
 } from "@decky/ui";
 import { installedGameIds } from "../utils/steamClient";
+import { MEDIA_KEY, MUTE_KEY, PREVIEW_KEY } from "../utils/reviewHelpers";
+import { AUTO_WIDTH_MIN_PERCENT, AUTO_WIDTH_MAX_PERCENT, AUTO_WIDTH_MAX_LIMIT, SPLIT_MIN_WIDTH } from "../utils/positioning";
 import { mediaShortcut } from "../utils/media";
 import { clearPreviewCache, fetchCacheStats, startPreload, stopPreload } from "../api";
 import { diagnosticsStore } from "../diagnosticsStore";
@@ -167,7 +169,7 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <DropdownItem
             label="Toggle Inspector Button"
-            description="Press on any game card to open or close the split-screen inspector."
+            description={`On a game card, press this button or ${PREVIEW_KEY} on a keyboard to open or close the inspector.`}
             layout="below"
             childrenContainerWidth="max"
             rgOptions={TOGGLE_SHORTCUT_OPTIONS}
@@ -190,13 +192,46 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Auto Width"
-            description="Use about 30% of the screen. Turn off to restore your fixed width."
+            description="Size the inspector as a percentage of the screen. Turn off to restore your fixed width."
             checked={settings.autoWidth}
             onChange={(autoWidth) => update({ autoWidth })}
           />
         </PanelSectionRow>
 
-        {!settings.autoWidth && (
+        {settings.autoWidth ? (
+          <>
+            <PanelSectionRow>
+              <SliderField
+                label="Screen Width Percentage"
+                description="Set how much of the screen the inspector uses."
+                layout="below"
+                value={settings.autoWidthPercent}
+                min={AUTO_WIDTH_MIN_PERCENT}
+                max={AUTO_WIDTH_MAX_PERCENT}
+                step={1}
+                showValue
+                valueSuffix="%"
+                onChange={(autoWidthPercent) => update({ autoWidthPercent })}
+              />
+            </PanelSectionRow>
+            <PanelSectionRow>
+              <SliderField
+                label="Maximum Width"
+                description="Limit the inspector width on larger displays."
+                layout="below"
+                value={settings.autoWidthMax}
+                min={SPLIT_MIN_WIDTH}
+                max={AUTO_WIDTH_MAX_LIMIT}
+                step={20}
+                showValue
+                editableValue
+                validValues="range"
+                valueSuffix=" px"
+                onChange={(autoWidthMax) => update({ autoWidthMax: Math.round(autoWidthMax) })}
+              />
+            </PanelSectionRow>
+          </>
+        ) : (
           <PanelSectionRow>
             <SliderField
               label="Inspector Width"
@@ -267,11 +302,11 @@ export const SettingsPanel: React.FC = () => {
           />
         </PanelSectionRow>
 
-        {settings.showDescription && !settings.reduceMotion && (
+        {!settings.reduceMotion && (
           <PanelSectionRow>
             <DropdownItem
-              label="Description Auto-Scroll"
-              description="Long summaries pause for four seconds before scrolling."
+              label="Details Auto-Scroll"
+              description="When details overflow, they pause for four seconds before scrolling together."
               layout="below"
               childrenContainerWidth="max"
               rgOptions={[
@@ -295,7 +330,6 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Show Deck & ProtonDB Badges"
-            description="Include Valve’s notes for Playable and Unsupported games."
             checked={settings.showCompatibilityBadges}
             onChange={(showCompatibilityBadges) =>
               update({ showCompatibilityBadges })
@@ -314,43 +348,9 @@ export const SettingsPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ToggleField
-            label="Show Game Features"
-            description="Include controller support, multiplayer, co-op, Steam Cloud, Remote Play Together and DLC count."
-            checked={settings.showFeatures}
-            onChange={(showFeatures) => update({ showFeatures })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Show Publisher"
-            checked={settings.showPublisher}
-            onChange={(showPublisher) => update({ showPublisher })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
             label="Show Metacritic Score"
             checked={settings.showMetacritic}
             onChange={(showMetacritic) => update({ showMetacritic })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Show Library Status"
-            description="Show install size, total playtime, last played and hours in the past two weeks."
-            checked={settings.showLibraryStatus}
-            onChange={(showLibraryStatus) => update({ showLibraryStatus })}
-          />
-        </PanelSectionRow>
-
-        <PanelSectionRow>
-          <ToggleField
-            label="Show Achievements"
-            checked={settings.showAchievements}
-            onChange={(showAchievements) => update({ showAchievements })}
           />
         </PanelSectionRow>
 
@@ -364,7 +364,7 @@ export const SettingsPanel: React.FC = () => {
 
         <PanelSectionRow>
           <ToggleField
-            label="Show Controller Hints"
+            label="Show Shortcut Hints"
             description="Show Mute, Next Media, and Close shortcuts in Steam's bottom bar."
             checked={settings.showControlHints}
             onChange={(showControlHints) => update({ showControlHints })}
@@ -394,7 +394,7 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <DropdownItem
             label="Media Button"
-            description="Play a trailer on demand or advance to the next trailer or screenshot."
+            description={`Press this button or ${MEDIA_KEY} on a keyboard to play a trailer or advance to the next trailer or screenshot.`}
             layout="below"
             childrenContainerWidth="max"
             rgOptions={OPTIONAL_SHORTCUT_OPTIONS.filter(opt =>
@@ -420,7 +420,7 @@ export const SettingsPanel: React.FC = () => {
             <PanelSectionRow>
               <DropdownItem
                 label="Mute Toggle Button"
-                description="Press while the inspector is open to mute or unmute audio."
+                description={`Press this button or ${MUTE_KEY} on a keyboard to mute or unmute a trailer.`}
                 layout="below"
                 childrenContainerWidth="max"
                 rgOptions={OPTIONAL_SHORTCUT_OPTIONS.filter(opt => opt.data === "none" ||

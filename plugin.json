@@ -5,7 +5,7 @@
   "api_version": 1,
   "publish": {
     "tags": ["library", "preview", "trailers", "reviews", "hltb", "protondb", "ui"],
-    "description": "Press R3 on a game card on Home or in the Library to toggle a Split-Screen Side Inspector with trailers, auto-scrolling store descriptions, Steam reviews, Metacritic, Deck Verified & ProtonDB badges, HLTB times, and Achievements.",
+    "description": "Press R3 (or F10 on a keyboard) on a game card on Home or in the Library to toggle a Split-Screen Side Inspector with trailers, auto-scrolling store descriptions, Steam reviews, Metacritic, Deck Verified & ProtonDB badges, and HLTB times.",
     "image": ""
   }
 }
