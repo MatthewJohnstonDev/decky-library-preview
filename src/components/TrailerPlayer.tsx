@@ -1,9 +1,96 @@
 import React, { useEffect, useRef, useState } from "react";
-import Hls from "hls.js";
+import Hls, {
+  type HlsConfig,
+  type Loader,
+  type LoaderCallbacks,
+  type LoaderConfiguration,
+  type LoaderStats,
+  type PlaylistLoaderContext,
+} from "hls.js";
 import { ShortcutKey } from "./ShortcutButton";
 import { FaImages, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TrailerInfo, TrailerResolution } from "../types";
+import {
+  dashMpdToHlsPlaylists,
+  resolveDashAv1Url,
+  selectTrailerSources,
+} from "../utils/dashToHls";
 import { computeMediaAspectRatio, mediaFrameSize, trailerLevelCap } from "../utils/videoFraming";
+
+function createVirtualPlaylistLoader(playlists: Map<string, string>) {
+  const BaseLoader = Hls.DefaultConfig.loader;
+  return class VirtualPlaylistLoader implements Loader<PlaylistLoaderContext> {
+    private inner: Loader<PlaylistLoaderContext>;
+    private aborted = false;
+    context: PlaylistLoaderContext | null = null;
+    stats: LoaderStats;
+
+    constructor(config: HlsConfig) {
+      this.inner = new BaseLoader(config) as Loader<PlaylistLoaderContext>;
+      this.stats = this.inner.stats;
+    }
+
+    destroy(): void {
+      this.aborted = true;
+      this.inner.destroy();
+    }
+
+    abort(): void {
+      this.aborted = true;
+      this.inner.abort();
+    }
+
+    getCacheAge(): number | null {
+      return this.inner.getCacheAge?.() ?? null;
+    }
+
+    getResponseHeader(name: string): string | null {
+      return this.inner.getResponseHeader?.(name) ?? null;
+    }
+
+    load(
+      context: PlaylistLoaderContext,
+      config: LoaderConfiguration,
+      callbacks: LoaderCallbacks<PlaylistLoaderContext>
+    ): void {
+      this.aborted = false;
+      this.context = context;
+      const virtual = playlists.get(context.url);
+      if (virtual === undefined) {
+        this.inner.load(context, config, callbacks);
+        return;
+      }
+
+      const now = performance.now();
+      const size = virtual.length;
+      this.stats = {
+        aborted: false,
+        loaded: size,
+        retry: 0,
+        total: size,
+        chunkCount: 1,
+        bwEstimate: 0,
+        loading: { start: now, first: now, end: now },
+        parsing: { start: 0, end: 0 },
+        buffering: { start: 0, first: 0, end: 0 },
+      };
+
+      void Promise.resolve().then(() => {
+        if (this.aborted) {
+          this.stats.aborted = true;
+          callbacks.onAbort?.(this.stats, context, null);
+          return;
+        }
+        callbacks.onSuccess(
+          { url: context.url, data: virtual, code: 200 },
+          this.stats,
+          context,
+          null
+        );
+      });
+    }
+  };
+}
 
 interface TrailerPlayerProps {
   trailer: TrailerInfo | null;
@@ -62,8 +149,9 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   const effectivePoster =
     posterIndex < posterCandidates.length ? posterCandidates[posterIndex] : null;
   const fallbackDirectUrl = activeTrailer?.mp4Url || activeTrailer?.webmUrl || null;
+  const resolvedDashAv1Url = resolveDashAv1Url(activeTrailer);
   const hasPlayableTrailer = Boolean(
-    activeTrailer && (activeTrailer.hlsUrl || fallbackDirectUrl)
+    activeTrailer && (activeTrailer.hlsUrl || resolvedDashAv1Url || fallbackDirectUrl)
   );
   const showSlideshow = slidesList.length > 0 && (!hasPlayableTrailer || !isVideoReady);
   const activePosterUrl = showSlideshow
@@ -82,7 +170,14 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
       setBadgeFaded(true);
     }, 2400);
     return () => window.clearTimeout(id);
-  }, [hasPlayableTrailer, isVideoReady, muted, activeTrailer?.hlsUrl, fallbackDirectUrl]);
+  }, [
+    hasPlayableTrailer,
+    isVideoReady,
+    muted,
+    activeTrailer?.hlsUrl,
+    resolvedDashAv1Url,
+    fallbackDirectUrl,
+  ]);
 
   useEffect(() => {
     if (reduceMotion || !showSlideshow || slidesList.length <= 1) return;
@@ -114,7 +209,16 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     let cancelled = false;
     let playerResize: ResizeObserver | undefined;
     let canPlayFallbackTimer: number | null = null;
+    let manifestAbort: AbortController | null = null;
     let notifiedReady = false;
+    let activeDirectIndex: number | null = null;
+
+    const mediaSource = typeof Hls.getMediaSource === "function" ? Hls.getMediaSource() : undefined;
+    const isTypeSupported =
+      mediaSource && typeof mediaSource.isTypeSupported === "function"
+        ? (mime: string) => mediaSource.isTypeSupported(mime)
+        : undefined;
+    const sources = selectTrailerSources(activeTrailer, mediaSource);
 
     const syncVideoAspectRatio = () => {
       if (cancelled) return;
@@ -137,11 +241,13 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
       onReadyStateChange?.("ready");
     };
 
-    const cleanupPlayer = () => {
+    const stopCurrentSource = () => {
+      activeDirectIndex = null;
       playerResize?.disconnect();
-      if (canPlayFallbackTimer !== null) {
-        window.clearTimeout(canPlayFallbackTimer);
-        canPlayFallbackTimer = null;
+      playerResize = undefined;
+      if (manifestAbort) {
+        manifestAbort.abort();
+        manifestAbort = null;
       }
       if (hlsRef.current) {
         try {
@@ -151,6 +257,14 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
         }
         hlsRef.current = null;
       }
+    };
+
+    const cleanupPlayer = () => {
+      if (canPlayFallbackTimer !== null) {
+        window.clearTimeout(canPlayFallbackTimer);
+        canPlayFallbackTimer = null;
+      }
+      stopCurrentSource();
       try {
         video.pause();
         video.removeAttribute("src");
@@ -160,17 +274,127 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
       }
     };
 
-    const startDirectFallback = (url: string) => {
-      playerResize?.disconnect();
+    const failToFallback = () => {
       if (cancelled) return;
-      if (hlsRef.current) {
-        hlsRef.current.destroy();
-        hlsRef.current = null;
-      }
+      stopCurrentSource();
+      setIsVideoReady(false);
+      setVideoAspectRatio(null);
+      onReadyStateChange?.("fallback");
+    };
+
+    const startDirectUrl = (url: string, index: number) => {
+      if (cancelled) return;
+      stopCurrentSource();
+      activeDirectIndex = index;
       video.src = url;
       video.play().catch(() => {
         // Autoplay may be blocked if unmuted before user interaction
       });
+    };
+
+    const startHlsStream = (
+      masterUrl: string,
+      index: number,
+      virtualPlaylists?: Map<string, string>
+    ) => {
+      if (cancelled) return;
+      stopCurrentSource();
+      const hls = new Hls({
+        enableWorker: typeof Worker !== "undefined",
+        autoStartLoad: false,
+        startLevel: 0,
+        maxBufferLength: 6,
+        maxMaxBufferLength: 10,
+        maxBufferSize: 3 * 1024 * 1024,
+        ...(virtualPlaylists ? { pLoader: createVirtualPlaylistLoader(virtualPlaylists) } : {}),
+      });
+      hlsRef.current = hls;
+
+      // Steam renders the video in another window. Use its own resize observer
+      // and combine the size and user caps without forcing manual playback.
+      const playerWindow = video.ownerDocument.defaultView;
+      const applyCap = () => {
+        if (cancelled || hlsRef.current !== hls || !hls.levels.length) return;
+        const height = video.clientHeight * (playerWindow?.devicePixelRatio || 1);
+        hls.autoLevelCapping = trailerLevelCap(hls.levels, maxResolution, height);
+      };
+      hls.on(Hls.Events.LEVELS_UPDATED, applyCap);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        if (cancelled || hlsRef.current !== hls) return;
+        applyCap();
+        const Resize = playerWindow?.ResizeObserver;
+        if (Resize && hls.levels.length > 1 && !playerResize) {
+          playerResize = new Resize(applyCap);
+          playerResize.observe(video);
+        }
+        hls.startLoad();
+        video.play().catch(() => {
+          // Ignore autoplay promise rejections
+        });
+      });
+
+      hls.on(Hls.Events.ERROR, (_evt, data) => {
+        if (cancelled || hlsRef.current !== hls || !data.fatal) return;
+        trySource(index + 1);
+      });
+
+      hls.attachMedia(video);
+      hls.loadSource(masterUrl);
+    };
+
+    const startDashStream = (mpdUrl: string, index: number) => {
+      if (cancelled) return;
+      stopCurrentSource();
+      const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+      manifestAbort = controller;
+
+      void fetch(mpdUrl, controller ? { signal: controller.signal } : undefined)
+        .then((response) => {
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          return response.text().then((xml) => ({ xml, finalUrl: response.url || mpdUrl }));
+        })
+        .then(({ xml, finalUrl }) => {
+          if (cancelled || manifestAbort !== controller) return;
+          manifestAbort = null;
+          const bundle = dashMpdToHlsPlaylists(xml, finalUrl, isTypeSupported);
+          if (!bundle) {
+            trySource(index + 1);
+            return;
+          }
+          startHlsStream(bundle.masterUrl, index, bundle.playlists);
+        })
+        .catch(() => {
+          if (cancelled || manifestAbort !== controller) return;
+          manifestAbort = null;
+          trySource(index + 1);
+        });
+    };
+
+    const trySource = (index: number) => {
+      if (cancelled) return;
+      if (index >= sources.length) {
+        failToFallback();
+        return;
+      }
+
+      const source = sources[index];
+      if (source.kind === "hls") {
+        if (Hls.isSupported()) {
+          startHlsStream(source.url, index);
+        } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
+          startDirectUrl(source.url, index);
+        } else {
+          trySource(index + 1);
+        }
+      } else if (source.kind === "dash") {
+        if (Hls.isSupported()) {
+          startDashStream(source.url, index);
+        } else {
+          trySource(index + 1);
+        }
+      } else {
+        startDirectUrl(source.url, index);
+      }
     };
 
     const handlePlaying = () => {
@@ -191,9 +415,16 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
     const handleVideoError = () => {
       if (cancelled) return;
-      setIsVideoReady(false);
-      setVideoAspectRatio(null);
-      onReadyStateChange?.("fallback");
+      if (activeDirectIndex !== null) {
+        const nextIndex = activeDirectIndex + 1;
+        activeDirectIndex = null;
+        if (nextIndex < sources.length) {
+          trySource(nextIndex);
+          return;
+        }
+      }
+      if (hlsRef.current || manifestAbort) return;
+      failToFallback();
     };
 
     video.addEventListener("loadedmetadata", syncVideoAspectRatio);
@@ -204,66 +435,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     video.muted = muted;
     video.volume = Math.max(0, Math.min(1, volume));
 
-    if (activeTrailer.hlsUrl && Hls.isSupported()) {
-      const hls = new Hls({
-        enableWorker: typeof Worker !== "undefined",
-        autoStartLoad: false,
-        startLevel: 0,
-        maxBufferLength: 6,
-        maxMaxBufferLength: 10,
-        maxBufferSize: 3 * 1024 * 1024,
-      });
-      hlsRef.current = hls;
-
-      // Steam renders the video in another window. Use its own resize observer
-      // and combine the size and user caps without forcing manual playback.
-      const playerWindow = video.ownerDocument.defaultView;
-      const applyCap = () => {
-        if (cancelled || hlsRef.current !== hls || !hls.levels.length) return;
-        const height = video.clientHeight * (playerWindow?.devicePixelRatio || 1);
-        hls.autoLevelCapping = trailerLevelCap(hls.levels, maxResolution, height);
-      };
-      hls.on(Hls.Events.LEVELS_UPDATED, applyCap);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (cancelled) return;
-        applyCap();
-        const Resize = playerWindow?.ResizeObserver;
-        if (Resize && hls.levels.length > 1 && !playerResize) {
-          playerResize = new Resize(applyCap);
-          playerResize.observe(video);
-        }
-        hls.startLoad();
-        video.play().catch(() => {
-          // Ignore autoplay promise rejections
-        });
-      });
-
-      hls.on(Hls.Events.ERROR, (_evt, data) => {
-        if (cancelled || !data.fatal) return;
-        playerResize?.disconnect();
-        if (fallbackDirectUrl) {
-          startDirectFallback(fallbackDirectUrl);
-        } else {
-          hls.destroy();
-          hlsRef.current = null;
-          setIsVideoReady(false);
-          setVideoAspectRatio(null);
-          onReadyStateChange?.("fallback");
-        }
-      });
-
-      hls.attachMedia(video);
-      hls.loadSource(activeTrailer.hlsUrl);
-    } else if (
-      activeTrailer.hlsUrl &&
-      video.canPlayType("application/vnd.apple.mpegurl")
-    ) {
-      startDirectFallback(activeTrailer.hlsUrl);
-    } else if (fallbackDirectUrl) {
-      startDirectFallback(fallbackDirectUrl);
-    } else {
-      onReadyStateChange?.("fallback");
-    }
+    trySource(0);
 
     return () => {
       cancelled = true;
@@ -277,6 +449,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   }, [
     hasPlayableTrailer,
     activeTrailer?.hlsUrl,
+    resolvedDashAv1Url,
     activeTrailer?.mp4Url,
     activeTrailer?.webmUrl,
     maxResolution,

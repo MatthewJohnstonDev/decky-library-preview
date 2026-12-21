@@ -78,6 +78,41 @@ class TestParsingHelpers(unittest.TestCase):
         self.assertEqual(all_trailers[0]["name"], "Launch Trailer")
         self.assertEqual(all_trailers[1]["name"], "Gameplay Clip")
 
+    def test_extract_trailers_captures_dash_av1_including_av1_only_movies(self) -> None:
+        movies = [
+            {
+                "id": 10,
+                "name": "AV1 Only",
+                "highlight": False,
+                "dash_av1": "https://video.akamai.steamstatic.com/store_trailers/1/10/dash_av1.mpd?t=1",
+            },
+            {
+                "id": 11,
+                "name": "Dual CMAF",
+                "highlight": True,
+                "hls_h264": "https://video.akamai.steamstatic.com/store_trailers/1/11/hls_264_master.m3u8?t=2",
+                "dash_h264": "https://video.akamai.steamstatic.com/store_trailers/1/11/dash_h264.mpd?t=2",
+                "dash_av1": "https://video.akamai.steamstatic.com/store_trailers/1/11/dash_av1.mpd?t=2",
+            },
+        ]
+        trailers = main.extract_trailers(movies, limit=4)
+        self.assertEqual(len(trailers), 2)
+        self.assertEqual(trailers[0]["name"], "Dual CMAF")
+        self.assertEqual(
+            trailers[0]["dashAv1Url"],
+            "https://video.akamai.steamstatic.com/store_trailers/1/11/dash_av1.mpd?t=2",
+        )
+        self.assertEqual(
+            trailers[0]["hlsUrl"],
+            "https://video.akamai.steamstatic.com/store_trailers/1/11/hls_264_master.m3u8?t=2",
+        )
+        self.assertEqual(trailers[1]["name"], "AV1 Only")
+        self.assertIsNone(trailers[1]["hlsUrl"])
+        self.assertEqual(
+            trailers[1]["dashAv1Url"],
+            "https://video.akamai.steamstatic.com/store_trailers/1/10/dash_av1.mpd?t=1",
+        )
+
     def test_parse_steam_responses_combines_details_and_reviews(self) -> None:
         details = {
             "1245620": {

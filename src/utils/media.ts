@@ -22,7 +22,7 @@ export function mediaState(
   const slides = available ? preview.screenshots ?? [] : [];
   const trailers = available && settings.playbackMode !== "screenshots"
     ? (preview.trailers?.length ? preview.trailers : preview.trailer ? [preview.trailer] : [])
-        .filter(t => t.hlsUrl || t.mp4Url || t.webmUrl)
+        .filter(t => t.hlsUrl || t.dashAv1Url || t.mp4Url || t.webmUrl)
     : [];
   const manual = settings.playbackMode === "on_demand" || settings.reduceMotion;
   const cycle = mediaShortcut(settings);

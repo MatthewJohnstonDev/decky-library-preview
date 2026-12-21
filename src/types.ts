@@ -73,6 +73,7 @@ export interface TrailerInfo {
   thumbnail: string | null;
   hlsUrl: string | null;
   dashUrl: string | null;
+  dashAv1Url?: string | null;
   mp4Url: string | null;
   webmUrl: string | null;
 }

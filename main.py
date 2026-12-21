@@ -220,16 +220,18 @@ def extract_trailers(movies: Any, limit: int = 4) -> List[Dict[str, Optional[str
 
         hls_url = movie.get("hls_h264") or None
         dash_url = movie.get("dash_h264") or None
+        dash_av1_url = movie.get("dash_av1") or None
         mp4_url = mp4.get("480") or mp4.get("max") or None
         webm_url = webm.get("480") or webm.get("max") or None
 
-        if any((hls_url, mp4_url, webm_url)):
+        if any((hls_url, dash_av1_url, mp4_url, webm_url)):
             trailers.append(
                 {
                     "name": str(movie.get("name") or ""),
                     "thumbnail": movie.get("thumbnail") or None,
                     "hlsUrl": hls_url,
                     "dashUrl": dash_url,
+                    "dashAv1Url": dash_av1_url,
                     "mp4Url": mp4_url,
                     "webmUrl": webm_url,
                 }

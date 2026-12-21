@@ -927,3 +927,176 @@ test("the percentage slider sizes the card and Steam split together without chan
   assert.equal(resolveSplitWidth({ ...options, autoWidthPercent: 90 }, 1280), 640);
   assert.equal(resolveSplitWidth({ ...options, autoWidthPercent: NaN }, 1280), 384);
 });
+
+import {
+  dashMpdToHlsPlaylists,
+  parseIsoDuration,
+  resolveDashAv1Url,
+  selectTrailerSources,
+} from "../src/utils/dashToHls.ts";
+
+test("parseIsoDuration parses Steam MPD durations and rejects invalid values", () => {
+  assert.equal(parseIsoDuration("PT3M2.0S"), 182);
+  assert.equal(parseIsoDuration("PT57.8S"), 57.8);
+  assert.equal(parseIsoDuration("PT1H2M3.5S"), 3723.5);
+  assert.equal(parseIsoDuration("PT30.0S"), 30);
+  assert.equal(parseIsoDuration("PT"), null);
+  assert.equal(parseIsoDuration("PT0S"), null);
+  assert.equal(parseIsoDuration("invalid"), null);
+  assert.equal(parseIsoDuration(null), null);
+});
+
+test("resolveDashAv1Url uses explicit dashAv1Url or derives sibling AV1 manifest for cached previews", () => {
+  assert.equal(
+    resolveDashAv1Url({
+      name: "Explicit",
+      thumbnail: null,
+      hlsUrl: "https://cdn.example/hls_264_master.m3u8",
+      dashUrl: "https://cdn.example/dash_h264.mpd",
+      dashAv1Url: "https://cdn.example/custom/dash_av1.mpd?t=9",
+      mp4Url: null,
+      webmUrl: null,
+    }),
+    "https://cdn.example/custom/dash_av1.mpd?t=9"
+  );
+  assert.equal(
+    resolveDashAv1Url({
+      name: "Cached dash",
+      thumbnail: null,
+      hlsUrl: "https://cdn.example/123/hls_264_master.m3u8?t=5",
+      dashUrl: "https://cdn.example/123/dash_h264.mpd?t=5",
+      mp4Url: null,
+      webmUrl: null,
+    }),
+    "https://cdn.example/123/dash_av1.mpd?t=5"
+  );
+  assert.equal(
+    resolveDashAv1Url({
+      name: "Cached hls only",
+      thumbnail: null,
+      hlsUrl: "https://cdn.example/123/hls_264_master.m3u8?t=5",
+      dashUrl: null,
+      mp4Url: null,
+      webmUrl: null,
+    }),
+    "https://cdn.example/123/dash_av1.mpd?t=5"
+  );
+  assert.equal(
+    resolveDashAv1Url({
+      name: "Non-Steam URL",
+      thumbnail: null,
+      hlsUrl: "https://cdn.example/custom.m3u8",
+      dashUrl: "https://cdn.example/custom.mpd",
+      mp4Url: null,
+      webmUrl: null,
+    }),
+    null
+  );
+});
+
+test("selectTrailerSources prefers AV1 DASH when H.264 MSE is unsupported and keeps HLS first otherwise", () => {
+  const trailer = {
+    name: "Trailer",
+    thumbnail: null,
+    hlsUrl: "https://video.akamai.steamstatic.com/store_trailers/1/2/hls_264_master.m3u8?t=1",
+    dashUrl: "https://video.akamai.steamstatic.com/store_trailers/1/2/dash_h264.mpd?t=1",
+    dashAv1Url: "https://video.akamai.steamstatic.com/store_trailers/1/2/dash_av1.mpd?t=1",
+    mp4Url: null,
+    webmUrl: null,
+  };
+
+  // Linux CEF without H.264 decode: AV1 DASH is attempted immediately before H.264 HLS
+  const noH264 = { isTypeSupported: (mime) => mime.includes("av01.") };
+  assert.deepEqual(selectTrailerSources(trailer, noH264), [
+    { kind: "dash", url: trailer.dashAv1Url },
+    { kind: "hls", url: trailer.hlsUrl },
+  ]);
+
+  // Steam Deck / clients with H.264 decode: H.264 HLS stays first with AV1 DASH as fallback
+  const withH264 = { isTypeSupported: (mime) => mime.includes("avc1.") || mime.includes("av01.") };
+  assert.deepEqual(selectTrailerSources(trailer, withH264), [
+    { kind: "hls", url: trailer.hlsUrl },
+    { kind: "dash", url: trailer.dashAv1Url },
+  ]);
+
+  // mediaState also accepts AV1-only trailers
+  const av1Only = { status: "ok", trailers: [{ dashAv1Url: trailer.dashAv1Url }], screenshots: ["s1"] };
+  assert.equal(mediaState(av1Only, DEFAULT_SETTINGS, 0).trailer?.dashAv1Url, trailer.dashAv1Url);
+});
+
+test("dashMpdToHlsPlaylists converts Steam dash_av1.mpd into valid HLS v7 playlists", () => {
+  const mpdUrl = "https://video.akamai.steamstatic.com/store_trailers/220/786885/hash/1749861546/dash_av1.mpd?t=1732069594";
+  const mpdXml = `<?xml version='1.0' encoding='utf-8'?>
+<MPD type="static" mediaPresentationDuration="PT57.8S" maxSegmentDuration="PT3.0S">
+  <Period id="0" start="PT0.0S">
+    <AdaptationSet id="0" contentType="video" frameRate="30000/1001">
+      <Representation id="0" mimeType="video/mp4" codecs="av01.0.09M.08" bandwidth="5800000" width="1920" height="1080">
+        <SegmentTemplate timescale="1000000" duration="3000000" initialization="dash_av1/init-stream$RepresentationID$.m4s" media="dash_av1/chunk-stream$RepresentationID$-$Number%05d$.m4s" startNumber="1" />
+      </Representation>
+      <Representation id="3" mimeType="video/mp4" codecs="av01.0.04M.08" bandwidth="1000000" width="640" height="360">
+        <SegmentTemplate timescale="1000000" duration="3000000" initialization="dash_av1/init-stream$RepresentationID$.m4s" media="dash_av1/chunk-stream$RepresentationID$-$Number%05d$.m4s" startNumber="1" />
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="1" contentType="audio" lang="eng">
+      <Representation id="4" mimeType="audio/mp4" codecs="mp4a.40.2" bandwidth="192000">
+        <SegmentTemplate timescale="1000000" duration="3000000" initialization="dash_av1/init-stream$RepresentationID$.m4s" media="dash_av1/chunk-stream$RepresentationID$-$Number%05d$.m4s" startNumber="1" />
+      </Representation>
+    </AdaptationSet>
+    <AdaptationSet id="2" mimeType="image/avif" contentType="image">
+      <SegmentTemplate media="$RepresentationID$/thumbnails-$Number%05d$.avif" duration="90" startNumber="1" />
+      <Representation id="dash_thumbnails" bandwidth="0" width="1280" height="864" />
+    </AdaptationSet>
+  </Period>
+</MPD>`;
+
+  const av1AndAac = (mime) => mime.includes("av01.") || mime.includes("mp4a.40.2");
+  const bundle = dashMpdToHlsPlaylists(mpdXml, mpdUrl, av1AndAac);
+  assert.ok(bundle !== null);
+
+  const master = bundle.playlists.get(bundle.masterUrl);
+  assert.ok(master);
+  assert.ok(master.includes('#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="audio"'));
+  assert.ok(master.includes('CODECS="av01.0.09M.08,mp4a.40.2",RESOLUTION=1920x1080,FRAME-RATE=29.97,AUDIO="audio"'));
+  assert.ok(master.includes('CODECS="av01.0.04M.08,mp4a.40.2",RESOLUTION=640x360,FRAME-RATE=29.97,AUDIO="audio"'));
+  assert.ok(!master.includes("dash_thumbnails"));
+
+  const video360Url = "https://video.akamai.steamstatic.com/store_trailers/220/786885/hash/1749861546/__dlp_dash_video_3.m3u8";
+  const video360 = bundle.playlists.get(video360Url);
+  assert.ok(video360);
+  assert.ok(video360.includes('#EXT-X-MAP:URI="https://video.akamai.steamstatic.com/store_trailers/220/786885/hash/1749861546/dash_av1/init-stream3.m4s"'));
+  assert.ok(video360.includes("dash_av1/chunk-stream3-00001.m4s"));
+  assert.ok(video360.includes("#EXTINF:0.8,\nhttps://video.akamai.steamstatic.com/store_trailers/220/786885/hash/1749861546/dash_av1/chunk-stream3-00020.m4s"));
+  assert.ok(!video360.includes("chunk-stream3-00021.m4s"));
+  assert.ok(video360.endsWith("#EXT-X-ENDLIST"));
+
+  // Unsupported audio is omitted so video still plays silently
+  const av1Only = (mime) => mime.includes("av01.");
+  const silentBundle = dashMpdToHlsPlaylists(mpdXml, mpdUrl, av1Only);
+  assert.ok(silentBundle !== null);
+  const silentMaster = silentBundle.playlists.get(silentBundle.masterUrl);
+  assert.ok(silentMaster && !silentMaster.includes("EXT-X-MEDIA:TYPE=AUDIO"));
+  assert.ok(silentMaster.includes('CODECS="av01.0.04M.08"'));
+
+  // All video codecs unsupported returns null cleanly
+  assert.equal(dashMpdToHlsPlaylists(mpdXml, mpdUrl, () => false), null);
+});
+
+test("dashMpdToHlsPlaylists handles SegmentTimeline templates and exact segment multiples", () => {
+  const timelineMpd = `<MPD type="static">
+    <Period id="0">
+      <AdaptationSet contentType="video" mimeType="video/mp4">
+        <SegmentTemplate timescale="1000" initialization="init-$RepresentationID$.m4s" media="seg-$RepresentationID$-$Time$.m4s">
+          <SegmentTimeline><S t="0" d="2000" r="1"/><S d="1500"/></SegmentTimeline>
+        </SegmentTemplate>
+        <Representation id="v0" codecs="av01.0.04M.08" bandwidth="900000" width="640" height="360"/>
+      </AdaptationSet>
+    </Period>
+  </MPD>`;
+  const bundle = dashMpdToHlsPlaylists(timelineMpd, "https://cdn.example/t/manifest.mpd");
+  assert.ok(bundle !== null);
+  const video = bundle.playlists.get("https://cdn.example/t/__dlp_dash_video_v0.m3u8");
+  assert.ok(video);
+  assert.ok(video.includes("https://cdn.example/t/seg-v0-0.m4s"));
+  assert.ok(video.includes("https://cdn.example/t/seg-v0-2000.m4s"));
+  assert.ok(video.includes("#EXTINF:1.5,\nhttps://cdn.example/t/seg-v0-4000.m4s"));
+});
