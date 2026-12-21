@@ -7,7 +7,6 @@ import Hls, {
   type LoaderStats,
   type PlaylistLoaderContext,
 } from "hls.js";
-import { ShortcutKey } from "./ShortcutButton";
 import { FaImages, FaVolumeMute, FaVolumeUp } from "react-icons/fa";
 import type { TrailerInfo, TrailerResolution } from "../types";
 import {
@@ -500,14 +499,12 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
             badgeFaded ? " dlp-trailer-badge-faded" : ""
           }`}
         >
-          <span className="dlp-live-dot" />
-          {muted ? <FaVolumeMute size={10} /> : <FaVolumeUp size={10} />}
-          <span>{trailerLabel || (muted ? "Muted" : "Audio")}</span>
-          {muteShortcutLabel && <ShortcutKey shortcut={muteShortcutLabel} />}
+          {muted ? <FaVolumeMute /> : <FaVolumeUp />}
+          {trailerLabel && <span>{trailerLabel}</span>}
         </button>
       ) : showSlideshow ? (
         <div className="dlp-trailer-badge">
-          <FaImages size={10} />
+          <FaImages />
           <span>
             {(slideIndex % slidesList.length) + 1}/{slidesList.length}
           </span>

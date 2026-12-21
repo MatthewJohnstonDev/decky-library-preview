@@ -296,7 +296,7 @@ export const SettingsPanel: React.FC = () => {
         <PanelSectionRow>
           <ToggleField
             label="Show Description"
-            description="Use the space below the game details for its store summary."
+            description="Show the store summary below the ratings."
             checked={settings.showDescription}
             onChange={(showDescription) => update({ showDescription })}
           />
@@ -306,7 +306,7 @@ export const SettingsPanel: React.FC = () => {
           <PanelSectionRow>
             <DropdownItem
               label="Details Auto-Scroll"
-              description="When details overflow, they pause for four seconds before scrolling together."
+              description="When the description doesn't fit, it pauses for four seconds before scrolling."
               layout="below"
               childrenContainerWidth="max"
               rgOptions={[

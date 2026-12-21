@@ -52,9 +52,9 @@ import {
   isNonSteamAppId,
 } from "../src/utils/appIdExtractor.ts";
 import {
-  formatHltbDisplay,
   formatHltbHours,
   getDeckBadgeInfo,
+  getHltbTimes,
   getMuteShortcutButtonCode,
   getMuteShortcutLabel,
   getProtonDbBadgeInfo,
@@ -245,7 +245,7 @@ test("mapSteamReviewScoreToDesc maps Steam 0-9 enum values to review labels", ()
   assert.equal(mapSteamReviewScoreToDesc(null), null);
 });
 
-test("formatHltbHours and formatHltbDisplay support all config modes", () => {
+test("formatHltbHours and getHltbTimes support all config modes", () => {
   assert.equal(formatHltbHours(0.75), "45m");
   assert.equal(formatHltbHours(26.4), "26.5h");
   assert.equal(formatHltbHours(53.1), "53h");
@@ -260,22 +260,26 @@ test("formatHltbHours and formatHltbDisplay support all config modes", () => {
     cached: false,
   };
 
-  assert.equal(formatHltbDisplay(sampleHltb, "off"), null);
-  assert.equal(formatHltbDisplay({status: "ok", mainHours: 8}, "completionist"), null);
-  assert.equal(formatHltbDisplay(sampleHltb, "main"), "Main 60h");
-  assert.equal(formatHltbDisplay(sampleHltb, "main_extra"), "Main+ 101h");
-  assert.equal(formatHltbDisplay(sampleHltb, "completionist"), "100% 134.5h");
-  assert.equal(
-    formatHltbDisplay(sampleHltb, "all"),
-    "Main 60h · Main+ 101h · 100% 134.5h"
-  );
+  const main = { label: "Main story", time: "60h" };
+  const extra = { label: "Main + extras", time: "101h" };
+  const completionist = { label: "Completionist", time: "134.5h" };
+  assert.deepEqual(getHltbTimes(sampleHltb, "off"), []);
+  assert.deepEqual(getHltbTimes(null, "all"), []);
+  assert.deepEqual(getHltbTimes({ ...sampleHltb, status: "not_found" }, "all"), []);
+  assert.deepEqual(getHltbTimes({status: "ok", mainHours: 8}, "completionist"), []);
+  assert.deepEqual(getHltbTimes(sampleHltb, "main"), [main]);
+  assert.deepEqual(getHltbTimes(sampleHltb, "main_extra"), [extra]);
+  assert.deepEqual(getHltbTimes(sampleHltb, "completionist"), [completionist]);
+  assert.deepEqual(getHltbTimes(sampleHltb, "all"), [main, extra, completionist]);
+  assert.deepEqual(getHltbTimes({ ...sampleHltb, mainExtraHours: null }, "all"), [main, completionist]);
+  assert.deepEqual(getHltbTimes({ status: "ok", allStylesHours: 98 }, "all"), [{ label: "All styles", time: "98h" }]);
 });
 
 test("Badge helpers and mute shortcut mappings work accurately", () => {
 
   assert.deepEqual(getDeckBadgeInfo(3), { label: "Deck Verified", tone: "verified" });
   assert.deepEqual(getDeckBadgeInfo(2), { label: "Deck Playable", tone: "playable" });
-  assert.deepEqual(getDeckBadgeInfo(1), { label: "Unsupported", tone: "unsupported" });
+  assert.deepEqual(getDeckBadgeInfo(1), { label: "Deck Unsupported", tone: "unsupported" });
   assert.equal(getDeckBadgeInfo(0), null);
 
   assert.deepEqual(getProtonDbBadgeInfo("platinum"), {

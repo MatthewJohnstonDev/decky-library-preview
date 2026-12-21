@@ -15,11 +15,11 @@ With a mouse, hover over a game and click **Preview**. Click the shortcut labels
 
 In Quick Access, **Auto Width** uses 20–50% of your screen. The default is 30% (384 px on the Deck, 576 px at 1080p). **Maximum Width** caps it at 760 px by default. Adjust the slider or enter a value between 280 and 1,920 px. The inspector stays at least 280 px wide. Turn Auto off to restore your separate fixed width of 280–560 px.
 
-Below the title, labelled rows show **Reviews** (all-time Steam rating, optionally the last 30 days, and Metacritic), **Deck** (Valve’s rating and the ProtonDB tier) and **To beat** (HowLongToBeat). Rows you turn off in **Displayed Details** are left out.
+Below the title are Valve's Deck rating and the ProtonDB tier, then the Steam review score (optionally with the last 30 days) and Metacritic, the store description and HowLongToBeat times. Anything you turn off in **Displayed Details** is left out. The background takes a subtle tint from the game's artwork.
 
-Trailers use the inspector width and the video's aspect ratio. Very tall videos scale down to leave space for the details. Everything below the player scrolls together. Opening a game's context menu keeps the inspector on that game until you dismiss the menu or navigate away.
+Trailers use the inspector width and the video's aspect ratio. Very tall videos scale down to leave space for the details. The title, ratings and playtimes stay in place while a long description scrolls. If there isn't enough room for that, everything below the player scrolls together. Opening a game's context menu keeps the inspector on that game until you dismiss the menu or navigate away.
 
-In **Displayed Details**, set **Details Auto-Scroll** to Off, Slow, Normal or Fast. If the details overflow, scrolling begins after four seconds. Swipe or use the mouse wheel over the details to take over until you change games. **Reduce Motion** keeps text and screenshots still, removes entrance animations and waits for a button press before playing a trailer.
+In **Displayed Details**, set **Details Auto-Scroll** to Off, Slow, Normal or Fast. If the description doesn't fit, scrolling begins after four seconds. Swipe or use the mouse wheel over the scrolling text to take over until you change games. **Reduce Motion** keeps text and screenshots still, removes entrance animations and waits for a button press before playing a trailer.
 
 ## Playback
 

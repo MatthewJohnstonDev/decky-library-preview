@@ -1,79 +1,107 @@
 import React, { useLayoutEffect, useRef, useState } from "react";
+import { detailsLayout } from "../utils/detailsLayout";
 
 interface AutoScrollDetailsProps {
+  /** Title, badges and ratings. */
+  header: React.ReactNode;
+  /** The description. */
   children: React.ReactNode;
+  footer: React.ReactNode;
+  hints: React.ReactNode;
   menuOpen: boolean;
   active: boolean;
   speed: number;
+  minDescription: number;
 }
 
 const TOP_PAUSE_MS = 4000;
 const BOTTOM_PAUSE_MS = 2600;
 const FADE_OUT_MS = 260;
 const FADE_IN_MS = 260;
-const MIN_OVERFLOW_PX = 4;
 
 type ScrollMaskState = "none" | "top" | "mid" | "bottom";
 
-// The player stays fixed while the entire body moves. Remount for each new game.
+// Only the description moves while there is room for the rest. On short panels everything below the
+// player moves together. Remount for each new game.
 export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
+  header,
   children,
+  footer,
+  hints,
   menuOpen,
   active,
   speed,
+  minDescription,
 }) => {
-  const viewportRef = useRef<HTMLDivElement | null>(null);
-  const contentRef = useRef<HTMLDivElement | null>(null);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const descriptionRef = useRef<HTMLDivElement | null>(null);
+  const textRef = useRef<HTMLDivElement | null>(null);
   const manual = useRef(false);
-  const [overflowPx, setOverflowPx] = useState(0);
+  const [{ pinned, overflow }, setLayout] = useState({ pinned: true, overflow: 0 });
   const [maskState, setMaskState] = useState<ScrollMaskState>("none");
 
   useLayoutEffect(() => {
-    const viewportEl = viewportRef.current;
-    const contentEl = contentRef.current;
-    if (!viewportEl || !contentEl) {
-      setOverflowPx(0);
-      return;
-    }
+    const panel = panelRef.current;
+    const body = bodyRef.current;
+    const text = textRef.current;
+    if (!panel || !body || !text) return;
+    const fixedParts = Array.from(body.children).filter(part => part !== descriptionRef.current);
 
+    // These heights don't depend on which part scrolls, so the layout can't flip back and forth.
     const measure = () => {
-      const avail = viewportEl.clientHeight;
-      const total = contentEl.scrollHeight;
-      const diff = avail > 0 ? Math.max(0, Math.ceil(total - avail)) : 0;
-      const next = diff > MIN_OVERFLOW_PX ? diff : 0;
-      setOverflowPx((prev) => (Math.abs(prev - next) <= 1 ? prev : next));
+      const next = detailsLayout({
+        available: panel.clientHeight,
+        fixed: fixedParts.reduce((sum, part) => sum + part.getBoundingClientRect().height, 0),
+        description: text.getBoundingClientRect().height,
+        minDescription,
+      });
+      setLayout(prev => prev.pinned === next.pinned && Math.abs(prev.overflow - next.overflow) <= 1
+        ? prev : next);
     };
 
     measure();
 
     const ResizeObs =
-      viewportEl.ownerDocument?.defaultView?.ResizeObserver ??
+      panel.ownerDocument?.defaultView?.ResizeObserver ??
       (typeof ResizeObserver !== "undefined" ? ResizeObserver : null);
     if (!ResizeObs) return;
 
     const ro = new ResizeObs(() => measure());
-    ro.observe(viewportEl);
-    ro.observe(contentEl);
+    for (const part of [panel, text, ...fixedParts]) ro.observe(part);
     return () => ro.disconnect();
-  }, []);
+  }, [minDescription]);
 
   useLayoutEffect(() => {
-    const viewportEl = viewportRef.current;
-    const contentEl = contentRef.current;
+    const viewportEl = pinned ? descriptionRef.current : panelRef.current;
+    const contentEl = pinned ? textRef.current : bodyRef.current;
+    const resting = pinned ? panelRef.current : descriptionRef.current;
     if (!viewportEl || !contentEl) return;
+    if (resting) resting.scrollTop = 0;
 
-    contentEl.style.transform = "translate3d(0, 0, 0)";
-    contentEl.style.opacity = "1";
-
-    if (!active || manual.current || overflowPx <= MIN_OVERFLOW_PX || typeof contentEl.animate !== "function") {
+    if (!overflow) {
       setMaskState("none");
       return;
     }
 
+    let animation: Animation | undefined;
+
+    // Without the animation, fade whichever edge has more text behind it.
+    const syncMask = () => {
+      if (animation) return;
+      const end = viewportEl.scrollHeight - viewportEl.clientHeight;
+      setMaskState(viewportEl.scrollTop <= 1 ? "top" : viewportEl.scrollTop >= end - 1 ? "bottom" : "mid");
+    };
+    viewportEl.addEventListener("scroll", syncMask, { passive: true });
+
+    if (!active || manual.current || typeof contentEl.animate !== "function") {
+      syncMask();
+      return () => viewportEl.removeEventListener("scroll", syncMask);
+    }
+
     const top = "translate3d(0, 0, 0)";
     const nearTop = "translate3d(0, -2px, 0)";
-    const bottom = `translate3d(0, -${overflowPx}px, 0)`;
-    let animation: Animation | undefined;
+    const bottom = `translate3d(0, -${overflow}px, 0)`;
 
     const play = (frames: Keyframe[], duration: number, delay: number, done: () => void) => {
       animation?.cancel();
@@ -90,7 +118,7 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
     function scrollToBottom() {
       setMaskState("mid");
       play([{ transform: nearTop }, { transform: bottom }],
-        (overflowPx - 2) * 1000 / speed, 0, fadeAtBottom);
+        (overflow - 2) * 1000 / speed, 0, fadeAtBottom);
     }
 
     function fadeAtBottom() {
@@ -119,7 +147,7 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
       const offset = viewportEl.getBoundingClientRect().top - contentEl.getBoundingClientRect().top;
       cancel();
       viewportEl.scrollTop = offset;
-      setMaskState("none");
+      syncMask();
     };
 
     startCycle();
@@ -127,24 +155,34 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
     viewportEl.addEventListener("touchstart", takeOver, { passive: true });
     return () => {
       cancel();
+      viewportEl.removeEventListener("scroll", syncMask);
       viewportEl.removeEventListener("wheel", takeOver);
       viewportEl.removeEventListener("touchstart", takeOver);
     };
-  }, [active, speed, overflowPx]);
+  }, [active, speed, overflow, pinned]);
 
-  const viewportClass =
-    maskState === "none"
-      ? "dlp-details-viewport"
-      : `dlp-details-viewport dlp-details-mask-${maskState}`;
+  const mask = maskState === "none" ? "" : ` dlp-details-mask-${maskState}`;
+  const pointerEvents = overflow && !menuOpen ? "auto" : "none";
 
   return (
     <div
-      ref={viewportRef}
-      className={viewportClass}
-      style={{ pointerEvents: overflowPx && !menuOpen ? "auto" : "none" }}
+      ref={panelRef}
+      className={`dlp-details${pinned ? " dlp-details-pinned" : mask}`}
+      style={{ pointerEvents: pinned ? "none" : pointerEvents }}
       onMouseDown={event => event.preventDefault()}
     >
-      <div ref={contentRef} className="dlp-body">{children}</div>
+      <div ref={bodyRef} className="dlp-body">
+        <div className={`dlp-header${children ? " dlp-header-ruled" : ""}`}>{header}</div>
+        <div
+          ref={descriptionRef}
+          className={`dlp-description-viewport${pinned ? mask : ""}`}
+          style={{ pointerEvents: pinned ? pointerEvents : undefined }}
+        >
+          <div ref={textRef}>{children}</div>
+        </div>
+        <div className="dlp-footer">{footer}</div>
+        <div className="dlp-hints">{hints}</div>
+      </div>
     </div>
   );
 };

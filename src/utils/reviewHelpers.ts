@@ -55,41 +55,27 @@ export function formatHltbHours(hours: number | null | undefined): string {
   return Number.isInteger(rounded) ? `${rounded}h` : `${rounded.toFixed(1)}h`;
 }
 
-export function formatHltbDisplay(
+export interface HltbTime {
+  label: string;
+  time: string;
+}
+
+/** The completion times to show, in order. Empty when there is nothing to show. */
+export function getHltbTimes(
   hltb: HltbData | null | undefined,
   mode: HltbDisplayMode
-): string | null {
-  if (!hltb || hltb.status !== "ok" || mode === "off") {
-    return null;
-  }
-
-  if (mode === "main") {
-    const t = formatHltbHours(hltb.mainHours);
-    return t ? `Main ${t}` : null;
-  }
-
-  if (mode === "main_extra") {
-    const t = formatHltbHours(hltb.mainExtraHours);
-    return t ? `Main+ ${t}` : null;
-  }
-
-  if (mode === "completionist") {
-    const t = formatHltbHours(hltb.completionistHours);
-    return t ? `100% ${t}` : null;
-  }
-
-  const parts: string[] = [];
-  const main = formatHltbHours(hltb.mainHours);
-  const extra = formatHltbHours(hltb.mainExtraHours);
-  const comp = formatHltbHours(hltb.completionistHours);
-  if (main) parts.push(`Main ${main}`);
-  if (extra) parts.push(`Main+ ${extra}`);
-  if (comp) parts.push(`100% ${comp}`);
-  if (parts.length === 0) {
-    const all = formatHltbHours(hltb.allStylesHours);
-    if (all) parts.push(`All ${all}`);
-  }
-  return parts.length > 0 ? parts.join(" · ") : null;
+): HltbTime[] {
+  if (!hltb || hltb.status !== "ok" || mode === "off") return [];
+  const present = (times: HltbTime[]) => times.filter(({ time }) => time);
+  const main = { label: "Main story", time: formatHltbHours(hltb.mainHours) };
+  const extra = { label: "Main + extras", time: formatHltbHours(hltb.mainExtraHours) };
+  const completionist = { label: "Completionist", time: formatHltbHours(hltb.completionistHours) };
+  if (mode === "main") return present([main]);
+  if (mode === "main_extra") return present([extra]);
+  if (mode === "completionist") return present([completionist]);
+  const times = present([main, extra, completionist]);
+  return times.length ? times
+    : present([{ label: "All styles", time: formatHltbHours(hltb.allStylesHours) }]);
 }
 
 export const PREVIEW_KEY = "F10";
@@ -132,7 +118,7 @@ export function getDeckBadgeInfo(
 ): { label: string; tone: "verified" | "playable" | "unsupported" } | null {
   if (category === 3) return { label: "Deck Verified", tone: "verified" };
   if (category === 2) return { label: "Deck Playable", tone: "playable" };
-  if (category === 1) return { label: "Unsupported", tone: "unsupported" };
+  if (category === 1) return { label: "Deck Unsupported", tone: "unsupported" };
   return null;
 }
 
