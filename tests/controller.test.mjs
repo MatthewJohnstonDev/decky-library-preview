@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
+import { existsSync, readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
 import test from "node:test";
+import ts from "typescript";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
 
 // Exercise the real controller with a fake Steam window and deterministic timers.
@@ -17,13 +19,25 @@ const hooks = registerHooks({
     if (mocks[specifier]) {
       return { shortCircuit: true, url: "data:text/javascript," + encodeURIComponent(mocks[specifier]) };
     }
-    return next(/^\.\.?\//.test(specifier) && !specifier.endsWith(".ts")
-      ? specifier + ".ts" : specifier, context);
+    // Only this plugin's own imports leave out the extension.
+    if (!/^\.\.?\//.test(specifier) || /\.tsx?$/.test(specifier) ||
+        context.parentURL?.includes("/node_modules/")) return next(specifier, context);
+    const component = existsSync(new URL(specifier + ".tsx", context.parentURL));
+    return next(specifier + (component ? ".tsx" : ".ts"), context);
+  },
+  load(url, context, next) {
+    if (!url.endsWith(".tsx")) return next(url, context);
+    const { outputText } = ts.transpileModule(readFileSync(new URL(url), "utf8"), {
+      compilerOptions: { target: ts.ScriptTarget.ES2020, module: ts.ModuleKind.ESNext, jsx: ts.JsxEmit.React },
+    });
+    return { shortCircuit: true, format: "module", source: outputText };
   },
 });
 const { previewController: controller } = await import("../src/previewController.ts");
 const { installedGameIds } = await import("../src/utils/steamClient.ts");
 const { settingsStore } = await import("../src/settingsStore.ts");
+const { PreviewErrorBoundary } = await import("../src/components/LibraryPreviewHost.tsx");
+const { diagnosticsStore } = await import("../src/diagnosticsStore.ts");
 hooks.deregister();
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -167,6 +181,32 @@ test("mouse clicks use the same preview and media actions without changing Steam
   win.location.pathname = "/store";
   click("preview");
   assert.equal(state().sessionOpen, false);
+});
+
+test("a drawing error closes the preview and gives the library its width back", async t => {
+  const { win, toggle } = await setup(t);
+  const split = new Set();
+  win.document.documentElement.classList = {
+    add: name => split.add(name), remove: name => split.delete(name), contains: name => split.has(name),
+  };
+  toggle();
+  await flush();
+  assert.equal(state().sessionOpen, true);
+  assert.equal(split.size, 1);
+
+  assert.deepEqual(PreviewErrorBoundary.getDerivedStateFromError(), { hasError: true });
+  new PreviewErrorBoundary({}).componentDidCatch(new Error("bad data"));
+  assert.equal(state().sessionOpen, false);
+  assert.equal(state().activeTarget, null);
+  assert.equal(split.size, 0);
+  assert.equal(state().focusedPrompt.appId, 42);
+  assert.equal(diagnosticsStore.getSnapshot().lastError, "Render error: bad data");
+
+  // The next press tries again.
+  toggle();
+  await flush();
+  assert.equal(state().activeTarget.appId, 42);
+  assert.equal(split.size, 1);
 });
 
 test("mouse users can leave a hovered game for Preview without opening a recycled card", async t => {
@@ -719,6 +759,60 @@ test("the preview follows Steam when it replaces the gamepad window and skips th
   tick(1000);
   assert.notEqual(state().portalContainer, stale);
   assert.equal(state().portalContainer.isConnected, true);
+});
+
+test("a new document in the same window leaves nothing behind in the old one", async t => {
+  const { win, toggle, tick } = await setup(t);
+  const splitDocument = () => {
+    const classes = new Set(), doc = { ...win.document };
+    doc.documentElement = { ...win.document.documentElement, classes, classList: {
+      add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name),
+    } };
+    doc.createElement = () => ({ ...win.document.body, ownerDocument: doc });
+    return doc;
+  };
+  const old = win.document = splitDocument();
+  tick(1000);
+  toggle();
+  await flush();
+  assert.equal(old.documentElement.classes.size, 1);
+  win.document = splitDocument();
+  tick(1000);
+  assert.equal(old.documentElement.classes.size, 0);
+  assert.equal(state().portalContainer.ownerDocument, win.document);
+});
+
+test("cleanup finishes even when Steam's destroyed window makes a step fail", async t => {
+  let subscribed = 0;
+  const { win, toggle, tick } = await setup(t, {}, {
+    NavigationSource: { Subscribe() { subscribed++; return { Unregister() { subscribed--; } }; } },
+  });
+  const attachTo = ResizeObserver => {
+    const classes = new Set(), doc = { ...win.document, defaultView: { ResizeObserver } };
+    doc.documentElement = { ...win.document.documentElement, classList: {
+      add: name => classes.add(name), remove: name => classes.delete(name), contains: name => classes.has(name),
+    } };
+    doc.createElement = () => ({ ...win.document.body, ownerDocument: doc });
+    win.document = doc;
+    tick(1000);
+    return classes;
+  };
+  let broken = false;
+  attachTo(class { observe() {} disconnect() { if (broken) throw new Error("gone"); } });
+  toggle();
+  await flush();
+  assert.equal(state().sessionOpen, true);
+  const { disconnect } = MutationObserver.prototype;
+  MutationObserver.prototype.disconnect = () => { throw new Error("gone"); };
+  broken = true;
+  const next = attachTo(undefined);
+  MutationObserver.prototype.disconnect = disconnect;
+  assert.equal(subscribed, 1);
+  // The next window can still be narrowed.
+  toggle();
+  await flush();
+  assert.equal(state().sessionOpen, true);
+  assert.equal(next.size, 1);
 });
 
 const HEROIC = 3012345678;

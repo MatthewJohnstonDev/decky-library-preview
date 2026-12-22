@@ -13,7 +13,7 @@ interface ErrorBoundaryState {
   hasError: boolean;
 }
 
-class PreviewErrorBoundary extends React.Component<
+export class PreviewErrorBoundary extends React.Component<
   { children: React.ReactNode },
   ErrorBoundaryState
 > {
@@ -27,9 +27,8 @@ class PreviewErrorBoundary extends React.Component<
   }
 
   componentDidCatch(error: Error): void {
-    diagnosticsStore.update({
-      lastError: `Render error: ${error?.message || String(error)}`,
-    });
+    // Closing the session gives the library its full width back and lets the next open try again.
+    previewController.closeAfterRenderError(error);
   }
 
   render(): React.ReactNode {

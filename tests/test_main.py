@@ -485,6 +485,219 @@ class TestPluginBackend(unittest.IsolatedAsyncioTestCase):
             art.assert_not_called()
             hltb.assert_not_called()
 
+    async def test_preload_waits_only_between_games_that_needed_the_network(self):
+        sample = {str(i): {"success": True, "data": {"name": f"Game {i}", "header_image": "art"}} for i in range(1, 7)}
+        pauses = []
+        real_sleep = asyncio.sleep
+
+        async def sleep(seconds):
+            pauses.append(seconds)
+            await real_sleep(0)
+
+        self.plugin.settings["showCompatibilityBadges"] = False
+        with (
+            patch.object(self.plugin, "_fetch_json_sync", side_effect=lambda url: sample if "appdetails" in url else {
+                "response": {"store_items": [
+                    {"appid": i, "reviews": {"summary_filtered": {"review_count": 1, "percent_positive": 90}}}
+                    for i in range(1, 7)
+                ]}}),
+            patch.object(self.plugin, "_fetch_header_sync", return_value=("image/jpeg", b"abc")),
+            patch.object(self.plugin, "_query_hltb_sync", return_value={"status": "ok", "mainHours": 7}),
+            patch.object(main.asyncio, "sleep", sleep),
+        ):
+            await self.plugin.start_preload([1, 2, 3])
+            await self.plugin._preload_task
+            self.assertEqual(pauses, [0, 1, 1])
+            pauses.clear()
+            # Resuming passes saved games at once, then paces the new ones.
+            await self.plugin.start_preload([1, 2, 3, 4, 5, 6])
+            await self.plugin._preload_task
+            self.assertEqual(pauses, [0, 0, 0, 0, 1, 1])
+            pauses.clear()
+            # A lookup skipped during a cooldown never reaches the network.
+            for i in range(1, 4):
+                saved, _ = self.plugin._read_cache(i)
+                self.plugin._write_cache(i, {**saved, "reviewsReady": False}, False)
+            self.plugin._reviews_rate_limit_until = main.time.time() + 60
+            await self.plugin.start_preload([1, 2, 3])
+            await self.plugin._preload_task
+            self.assertEqual(pauses, [0, 0, 0])
+        self.assertEqual(self.plugin._preload["processed"], 3)
+
+    async def _restart_with(self, *, cache: bytes | None = None, settings: str | None = None) -> None:
+        await self.plugin._unload()
+        if cache is not None:
+            self.plugin.db_path.write_bytes(cache)
+        if settings is not None:
+            self.plugin.settings_file.write_text(settings)
+        self.plugin = main.Plugin()
+        await self.plugin._main()
+
+    async def test_a_damaged_cache_is_set_aside_at_startup(self):
+        garbage = b"not a database" * 1000
+        journal = self.plugin.db_path.with_name("preview_cache.db-journal")
+        journal.write_bytes(b"old journal")
+        await self._restart_with(cache=garbage)
+        damaged = self.plugin.db_path.with_name("preview_cache.db.damaged")
+        self.assertEqual(damaged.read_bytes(), garbage)
+        self.assertFalse(journal.exists())
+        self.plugin._write_cache(42, {"appId": 42, "status": "ok", "title": "New"}, False)
+        self.assertEqual((await self.plugin.get_preview_details(42))["title"], "New")
+        self.assertTrue(await self.plugin.clear_cache())
+        self.assertFalse(damaged.exists())
+
+    async def test_a_cache_damaged_past_its_header_recovers_when_used(self):
+        for i in range(1, 200):
+            self.plugin._write_cache(i, {"appId": i, "status": "ok", "title": "x" * 500}, False)
+            self.plugin._write_hltb_cache(f"{i}:game", {"status": "ok", "gameName": "x" * 500}, False)
+        data = self.plugin.db_path.read_bytes()
+        broken = data[:4096 * 6] + b"\xff" * (len(data) - 4096 * 6)
+        uses = {
+            "preview": lambda: self.assertEqual(self.plugin._read_cache(150), (None, False)),
+            "hltb": lambda: self.assertEqual(self.plugin._read_hltb_cache("150:game"), (None, False)),
+            "write": lambda: self.plugin._write_cache(150, {"status": "ok"}, False),
+        }
+        for name, use in uses.items():
+            with self.subTest(name):
+                await self._restart_with(cache=broken)
+                use()
+                self.plugin._write_cache(7, {"appId": 7, "status": "ok", "title": "Saved"}, False)
+                self.assertEqual((await self.plugin.get_preview_details(7))["title"], "Saved")
+        await self._restart_with(cache=broken)
+        self.assertTrue(await self.plugin.clear_cache())
+        self.assertEqual((await self.plugin.get_cache_stats())["entries"], 0)
+
+    async def test_cache_stats_do_not_mix_a_damaged_cache_with_its_replacement(self):
+        for i in range(1, 20):
+            self.plugin._write_cache(i, {"appId": i, "status": "ok"}, False)
+        db = self.plugin._db_conn
+        page_size = db.execute("PRAGMA page_size").fetchone()[0]
+        pages = [page for (page,) in db.execute("SELECT rootpage FROM sqlite_master WHERE tbl_name = 'hltb_cache'")]
+        broken = bytearray(self.plugin.db_path.read_bytes())
+        for page in pages:
+            broken[(page - 1) * page_size:page * page_size] = b"\xff" * page_size
+        await self._restart_with(cache=bytes(broken))
+        # The preview count can be read before the damage is found.
+        self.assertEqual((await self.plugin.get_cache_stats())["entries"], 0)
+        self.assertTrue(self.plugin._damaged_db_path().exists())
+
+    async def test_other_cache_errors_do_not_discard_it(self):
+        self.plugin._write_cache(42, {"appId": 42, "status": "ok", "title": "Kept"}, False)
+        with self.assertRaises(main.sqlite3.OperationalError):
+            with self.plugin._open_cache():
+                raise main.sqlite3.OperationalError("database is locked")
+        # SQLite reports a refused read with the same class as damage, but the file is healthy.
+        self.plugin._db_conn.set_authorizer(lambda *_: main.sqlite3.SQLITE_DENY)
+        with self.assertRaises(main.sqlite3.DatabaseError):
+            self.plugin._read_cache(42)
+        self.plugin._db_conn.set_authorizer(None)
+        self.assertFalse(self.plugin._damaged_db_path().exists())
+        self.assertEqual((await self.plugin.get_preview_details(42))["title"], "Kept")
+
+    async def test_previews_load_without_a_cache_when_it_cannot_be_replaced(self):
+        sample = {"42": {"success": True, "data": {"name": "Sample"}}}
+        with patch.object(main.os, "replace", side_effect=OSError("read-only")):
+            await self._restart_with(cache=b"not a database" * 1000)
+        with patch.object(self.plugin, "_fetch_json_sync", return_value=sample):
+            self.assertEqual((await self.plugin.get_preview_details(42))["title"], "Sample")
+
+        # Clearing must not claim success while the damaged file is still there.
+        with patch.object(main.Path, "unlink", side_effect=OSError("read-only")):
+            self.assertFalse(await self.plugin.clear_cache())
+        self.assertTrue(self.plugin.db_path.read_bytes().startswith(b"not a database"))
+        # Once the folder is writable again, clearing brings the cache back.
+        self.assertTrue(await self.plugin.clear_cache())
+        self.plugin._write_cache(7, {"appId": 7, "status": "ok", "title": "Saved"}, False)
+        self.assertEqual((await self.plugin.get_preview_details(7))["title"], "Saved")
+
+    async def test_an_interrupted_cache_replacement_is_finished_at_the_next_start(self):
+        garbage = b"not a database" * 1000
+        journal = self.plugin.db_path.with_name("preview_cache.db-journal")
+        unlink = Path.unlink
+
+        def fail_on_journal(path, **kwargs):
+            if path == journal:
+                raise OSError("busy")
+            unlink(path, **kwargs)
+
+        await self.plugin._unload()
+        journal.write_bytes(b"old journal")
+        with patch.object(main.Path, "unlink", fail_on_journal):
+            await self._restart_with(cache=garbage)
+        # The damaged file stays put while its journal does, so it is still recognised as damaged.
+        self.assertEqual(self.plugin.db_path.read_bytes(), garbage)
+        await self._restart_with()
+        self.assertFalse(journal.exists())
+        self.plugin._write_cache(7, {"appId": 7, "status": "ok", "title": "Saved"}, False)
+        self.assertEqual((await self.plugin.get_preview_details(7))["title"], "Saved")
+
+    async def test_a_failed_new_cache_is_closed(self):
+        opened = []
+        connect = main.sqlite3.connect
+
+        def track(*args, **kwargs):
+            opened.append(connect(*args, **kwargs))
+            return opened[-1]
+
+        self.plugin._close_db_locked()
+        with (patch.object(main.sqlite3, "connect", track),
+              patch.object(self.plugin, "_trim_cache_locked", side_effect=main.sqlite3.OperationalError("full"))):
+            with self.assertRaises(main.sqlite3.OperationalError):
+                self.plugin._init_db()
+        self.assertIsNone(self.plugin._db_conn)
+        with self.assertRaises(main.sqlite3.ProgrammingError):
+            opened[0].execute("SELECT 1")
+
+    async def test_damaged_records_are_fetched_again(self):
+        for record in (b'{"title": "\xff"}', b"[1]", b"null", b'{"title"'):
+            with self.subTest(record):
+                for table, key, value in (("game_previews", "app_id", 42), ("hltb_cache", "cache_key", "42:game")):
+                    self.plugin._db_conn.execute(
+                        f"INSERT OR REPLACE INTO {table} ({key}, data_json, fetched_at) VALUES (?, CAST(? AS TEXT), 1e12)",
+                        (value, record))
+                self.assertEqual(self.plugin._read_cache(42), (None, False))
+                self.assertEqual(self.plugin._read_hltb_cache("42:game"), (None, False))
+        with patch.object(self.plugin, "_fetch_json_sync",
+                          return_value={"42": {"success": True, "data": {"name": "Sample"}}}):
+            self.assertEqual((await self.plugin.get_preview_details(42))["title"], "Sample")
+        self.assertEqual(self.plugin._read_cache(42)[0]["title"], "Sample")
+
+    async def test_damaged_settings_are_kept_when_new_ones_are_saved(self):
+        for index, text in enumerate(('{"splitWidth": 500, "enab', "[]", ""), 1):
+            with self.subTest(text):
+                await self._restart_with(settings=text)
+                self.assertEqual(self.plugin.settings["hltbNonSteam"], False)
+                await self.plugin.save_settings({"muteTrailer": False})
+                kept = sorted(self.plugin.settings_file.parent.glob("settings.damaged-*.json"))
+                self.assertEqual(len(kept), index)
+                self.assertEqual(kept[-1].read_text(), text)
+                self.assertFalse(self.plugin._load_settings_from_disk()["muteTrailer"])
+
+    async def test_settings_that_cannot_be_read_are_not_overwritten(self):
+        with patch("builtins.open", side_effect=PermissionError("denied")):
+            await self._restart_with(settings='{"settingsVersion": 5, "splitWidth": 500, "hltbDisplay": "all"}')
+            before = self.plugin.settings_file.stat().st_mtime_ns
+            saved = await self.plugin.save_settings({"muteTrailer": False, "hltbDisplay": "off"})
+            self.assertTrue(saved["saveFailed"])
+            # Turning a lookup off still applies at once.
+            self.assertEqual(self.plugin.settings["hltbDisplay"], "off")
+            self.assertEqual(self.plugin.settings_file.stat().st_mtime_ns, before)
+        # The frontend sends the change again. By then the file can be read, so both are kept.
+        saved = await self.plugin.save_settings({"muteTrailer": False, "hltbDisplay": "off"})
+        self.assertNotIn("saveFailed", saved)
+        self.assertEqual((saved["splitWidth"], saved["muteTrailer"], saved["hltbDisplay"]), (500, False, "off"))
+        self.assertEqual(self.plugin._load_settings_from_disk(), saved)
+
+    async def test_damaged_settings_are_not_overwritten_until_a_copy_is_kept(self):
+        text = '{"splitWidth": 500, "enab'
+        with patch.object(main.os, "replace", side_effect=OSError("busy")):
+            await self._restart_with(settings=text)
+            self.assertTrue((await self.plugin.save_settings({"muteTrailer": False}))["saveFailed"])
+        self.assertEqual(self.plugin.settings_file.read_text(), text)
+        self.assertNotIn("saveFailed", await self.plugin.save_settings({"muteTrailer": False}))
+        (kept,) = self.plugin.settings_file.parent.glob("settings.damaged-*.json")
+        self.assertEqual(kept.read_text(), text)
+
     async def test_stop_preload_and_rate_limit(self):
         await self.plugin.start_preload([1, 2])
         await self.plugin.stop_preload()

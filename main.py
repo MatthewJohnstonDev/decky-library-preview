@@ -18,7 +18,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Tuple
 
 import decky
 
@@ -31,6 +31,7 @@ RATE_LIMIT_COOLDOWN_SECONDS = 120        # 2 minutes
 HLTB_CONFIG_TTL_SECONDS = 3600           # 1 hour
 HLTB_TOKEN_TTL_SECONDS = 600             # 10 minutes
 REQUEST_TIMEOUT_SECONDS = 8
+SQLITE_DAMAGE_CODES = (11, 26)           # SQLITE_CORRUPT, SQLITE_NOTADB
 CACHE_SCHEMA_VERSION = 5
 HLTB_CACHE_SCHEMA_VERSION = 2
 
@@ -503,6 +504,15 @@ def write_json_atomic(path: Path, data: Any) -> None:
         raise
 
 
+def parse_cached_record(raw: Any) -> Optional[Dict[str, Any]]:
+    """Read a saved record, or None if it is damaged, so that it is fetched again."""
+    try:
+        data = json.loads(raw)
+    except (TypeError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def _build_ssl_context() -> ssl.SSLContext:
     """Create an SSL context, falling back to certifi if available."""
     try:
@@ -540,6 +550,8 @@ class Plugin:
         self.settings_file: Path = Path(".")
         self.db_path: Path = Path(".")
         self.settings: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+        # The saved file could be neither read nor moved aside, so it must not be overwritten.
+        self._settings_unread: bool = False
         self._db_conn: Optional[sqlite3.Connection] = None
         self._db_lock = threading.Lock()
         self._inflight: Dict[int, asyncio.Task[Dict[str, Any]]] = {}
@@ -549,6 +561,8 @@ class Plugin:
         self._header_slots = asyncio.Semaphore(2)
         self._preload_task: Optional[asyncio.Task] = None
         self._preload = {"state": "idle", "total": 0, "processed": 0, "failed": 0}
+        # Counts lookups sent to the network, so a preload only waits after those.
+        self._network_lookups: int = 0
         self._hltb_init_lock = threading.Lock()
         self._hltb_slots = asyncio.Semaphore(2)
         self._hltb_config: Optional[Tuple[str, Optional[str], float]] = None
@@ -601,7 +615,53 @@ class Plugin:
         decky.logger.info("Library Preview plugin backend unloaded.")
 
     def _init_db(self) -> None:
+        with self._open_cache():
+            self._create_db_locked()
+
+    @contextlib.contextmanager
+    def _open_cache(self) -> Iterator[None]:
+        """Hold the cache lock. `_db_conn` is None inside when there is no usable cache.
+
+        If SQLite finds the file damaged, replace it and carry on after the `with` block, so the
+        caller sees a cache miss. Other errors, such as a full disk or a locked file, still raise.
+        """
         with self._db_lock:
+            try:
+                yield
+            except sqlite3.DatabaseError as exc:
+                # The exception class is not enough: a refused read also raises plain DatabaseError.
+                if (getattr(exc, "sqlite_errorcode", 0) & 0xFF) not in SQLITE_DAMAGE_CODES:
+                    raise
+                self._replace_damaged_db_locked(exc)
+
+    def _damaged_db_path(self) -> Path:
+        return self.db_path.with_name(f"{self.db_path.name}.damaged")
+
+    def _close_db_locked(self) -> None:
+        if self._db_conn is not None:
+            with contextlib.suppress(sqlite3.Error):
+                self._db_conn.close()
+            self._db_conn = None
+
+    def _delete_journals_locked(self) -> None:
+        """SQLite would replay a leftover journal into the next file at the same path."""
+        for suffix in ("-journal", "-wal", "-shm"):
+            self.db_path.with_name(self.db_path.name + suffix).unlink(missing_ok=True)
+
+    def _replace_damaged_db_locked(self, reason: Exception) -> None:
+        decky.logger.error(f"Preview cache is damaged, starting a new one: {reason}")
+        self._close_db_locked()
+        try:
+            # Move the database last. If this is interrupted, the next start finds it and tries again.
+            self._delete_journals_locked()
+            os.replace(self.db_path, self._damaged_db_path())
+            self._create_db_locked()
+        except (OSError, sqlite3.Error) as exc:
+            # Previews still load from Steam without a cache.
+            decky.logger.error(f"Failed to replace the damaged preview cache: {exc}")
+
+    def _create_db_locked(self) -> None:
+        try:
             self._db_conn = sqlite3.connect(
                 str(self.db_path),
                 check_same_thread=False,
@@ -637,6 +697,9 @@ class Plugin:
             )
             self._db_conn.commit()
             self._trim_cache_locked()
+        except Exception:
+            self._close_db_locked()
+            raise
 
     def _trim_cache_locked(self) -> None:
         """Keep the entire SQLite file within budget. Leave headroom after eviction."""
@@ -666,6 +729,7 @@ class Plugin:
     def _load_settings_from_disk(self) -> Dict[str, Any]:
         merged = dict(DEFAULT_SETTINGS)
         migrated = False
+        self._settings_unread = False
         if self.settings_file.exists():
             try:
                 with open(self.settings_file, "r", encoding="utf-8") as fh:
@@ -699,8 +763,15 @@ class Plugin:
                             merged["toggleShortcut"] = "r3"
                         merged["settingsVersion"] = SETTINGS_SCHEMA_VERSION
                         migrated = True
+                else:
+                    raise ValueError("Settings are not a JSON object")
+            except OSError as exc:
+                # The file itself may be fine, so leave it and read it again before the next save.
+                decky.logger.error(f"Failed to read settings: {exc}")
+                self._settings_unread = True
             except Exception as exc:
                 decky.logger.error(f"Failed to load settings: {exc}")
+                self._keep_damaged_settings()
 
         if str(merged.get("toggleShortcut")) not in TOGGLE_SHORTCUT_MODES:
             merged["toggleShortcut"] = "r3"
@@ -716,6 +787,16 @@ class Plugin:
             except Exception as exc:
                 decky.logger.warning(f"Failed to persist migrated settings: {exc}")
         return merged
+
+    def _keep_damaged_settings(self) -> None:
+        """Move unreadable settings aside, so the next save cannot overwrite them."""
+        backup = self.settings_file.with_name(f"settings.damaged-{time.time_ns()}.json")
+        try:
+            os.replace(self.settings_file, backup)
+            decky.logger.warning(f"Using default settings. The damaged file was kept as {backup.name}")
+        except OSError as exc:
+            decky.logger.error(f"Failed to keep the damaged settings: {exc}")
+            self._settings_unread = True
 
     def _sanitize_settings(self, new_settings: Dict[str, Any]) -> Dict[str, Any]:
         merged = dict(self.settings)
@@ -776,6 +857,10 @@ class Plugin:
 
     async def save_settings(self, new_settings: Dict[str, Any]) -> Dict[str, Any]:
         """Apply the keys given and return every setting. The frontend sends only what changed."""
+        if self._settings_unread:
+            saved = self._load_settings_from_disk()
+            if not self._settings_unread:
+                self.settings = saved
         try:
             sanitized = self._sanitize_settings(new_settings)
         except (TypeError, ValueError, OverflowError) as exc:
@@ -786,6 +871,9 @@ class Plugin:
             self.settings["hltbNonSteam"] = False
         if sanitized["hltbDisplay"] == "off":
             self.settings["hltbDisplay"] = "off"
+        if self._settings_unread:
+            # The frontend keeps the change and tries again.
+            return {**self.settings, "saveFailed": True}
         try:
             write_json_atomic(self.settings_file, sanitized)
         except Exception as exc:
@@ -796,7 +884,7 @@ class Plugin:
         self.settings = sanitized
         if sanitized["cacheLimitMB"] < old_limit:
             try:
-                with self._db_lock:
+                with self._open_cache():
                     self._trim_cache_locked()
             except Exception as exc:
                 decky.logger.error(f"Failed to trim cache: {exc}")
@@ -833,11 +921,12 @@ class Plugin:
 
     def _read_cache(self, app_id: int, *, successes_only: bool = False) -> Tuple[Optional[Dict[str, Any]], bool]:
         """Return (cached_data, is_fresh). Stale entries are returned with is_fresh=False."""
-        with self._db_lock:
+        row = None
+        with self._open_cache():
             if self._db_conn is None:
                 return None, False
             row = self._db_conn.execute(
-                "SELECT data_json, fetched_at, is_error FROM game_previews WHERE app_id = ?",
+                "SELECT CAST(data_json AS BLOB), fetched_at, is_error FROM game_previews WHERE app_id = ?",
                 (app_id,),
             ).fetchone()
 
@@ -847,9 +936,8 @@ class Plugin:
         data_json, fetched_at, is_error = row
         if successes_only and is_error:
             return None, False
-        try:
-            data = json.loads(data_json)
-        except Exception:
+        data = parse_cached_record(data_json)
+        if data is None:
             return None, False
 
         ttl = ERROR_CACHE_TTL_SECONDS if is_error else VALID_CACHE_TTL_SECONDS
@@ -872,7 +960,7 @@ class Plugin:
         is_error: bool,
         cache_generation: Optional[int] = None,
     ) -> None:
-        with self._db_lock:
+        with self._open_cache():
             if self._db_conn is None:
                 return
             if cache_generation is not None and self._cache_generation != cache_generation:
@@ -893,6 +981,11 @@ class Plugin:
             )
             self._db_conn.commit()
             self._trim_cache_locked()
+
+    async def _run_lookup(self, fetch: Any, *args: Any) -> Any:
+        """Run a blocking network request in a worker thread."""
+        self._network_lookups += 1
+        return await asyncio.to_thread(fetch, *args)
 
     def _fetch_json_sync(self, url: str) -> Dict[str, Any]:
         req = urllib.request.Request(
@@ -933,7 +1026,7 @@ class Plugin:
         details_url = f"https://store.steampowered.com/api/appdetails?appids={app_id}&l=english"
 
         try:
-            details = await asyncio.to_thread(self._fetch_json_sync, details_url)
+            details = await self._run_lookup(self._fetch_json_sync, details_url)
         except RateLimitError:
             self._rate_limit_until = time.time() + RATE_LIMIT_COOLDOWN_SECONDS
             raise
@@ -947,7 +1040,7 @@ class Plugin:
             if kind == "reviews":
                 if time.time() < self._reviews_rate_limit_until:
                     return {}
-                raw = await asyncio.to_thread(self._fetch_store_browse_reviews_sync, app_id)
+                raw = await self._run_lookup(self._fetch_store_browse_reviews_sync, app_id)
                 if not has_store_ratings(app_id, raw):
                     raise InvalidResponseError("Steam returned no ratings for the app")
                 patch = parse_store_ratings(app_id, raw)
@@ -956,9 +1049,9 @@ class Plugin:
                     del patch["totalReviews"]
             elif kind == "recent":
                 url = f"https://store.steampowered.com/appreviewhistogram/{app_id}?l=english"
-                patch = parse_recent_reviews(await asyncio.to_thread(self._fetch_json_sync, url))
+                patch = parse_recent_reviews(await self._run_lookup(self._fetch_json_sync, url))
             else:
-                raw = await asyncio.to_thread(self._fetch_protondb_sync, app_id)
+                raw = await self._run_lookup(self._fetch_protondb_sync, app_id)
                 if not isinstance(raw, dict) or "tier" not in raw:
                     raise InvalidResponseError("ProtonDB returned no tier")
                 patch = {"protondbTier": parse_protondb_tier(raw)}
@@ -983,7 +1076,7 @@ class Plugin:
         patch[kind + "Ready"] = True
         current.update(patch)
         current["cached"] = False
-        with self._db_lock:
+        with self._open_cache():
             if self._db_conn is not None and generation == self._cache_generation:
                 self._db_conn.execute(
                     "UPDATE game_previews SET data_json = ? WHERE app_id = ?",
@@ -1232,11 +1325,12 @@ class Plugin:
     def _read_hltb_cache(
         self, cache_key: str, *, successes_only: bool = False,
     ) -> Tuple[Optional[Dict[str, Any]], bool]:
-        with self._db_lock:
+        row = None
+        with self._open_cache():
             if self._db_conn is None:
                 return None, False
             row = self._db_conn.execute(
-                "SELECT data_json, fetched_at, is_error FROM hltb_cache WHERE cache_key = ?",
+                "SELECT CAST(data_json AS BLOB), fetched_at, is_error FROM hltb_cache WHERE cache_key = ?",
                 (cache_key,),
             ).fetchone()
 
@@ -1246,9 +1340,8 @@ class Plugin:
         data_json, fetched_at, is_error = row
         if successes_only and is_error:
             return None, False
-        try:
-            data = json.loads(data_json)
-        except Exception:
+        data = parse_cached_record(data_json)
+        if data is None:
             return None, False
 
         ttl = ERROR_CACHE_TTL_SECONDS if is_error else HLTB_CACHE_TTL_SECONDS
@@ -1266,7 +1359,7 @@ class Plugin:
         is_error: bool,
         cache_generation: Optional[int] = None,
     ) -> None:
-        with self._db_lock:
+        with self._open_cache():
             if self._db_conn is None:
                 return
             if cache_generation is not None and self._cache_generation != cache_generation:
@@ -1501,7 +1594,7 @@ class Plugin:
                     return {**parse_hltb_entry(None), "status": "error"}
                 if not self._hltb_allowed(app_id):
                     return disabled_hltb_result()
-                parsed = await asyncio.to_thread(self._query_hltb_sync, app_id, game_name)
+                parsed = await self._run_lookup(self._query_hltb_sync, app_id, game_name)
             if parsed.get("status") == "disabled":
                 return parsed
             if epoch != self._connection_epoch or parsed.get("status") != "ok":
@@ -1615,8 +1708,8 @@ class Plugin:
             if generation != self._cache_generation:
                 return None
             try:
-                mime, image = await asyncio.to_thread(self._fetch_header_sync, url)
-                with self._db_lock:
+                mime, image = await self._run_lookup(self._fetch_header_sync, url)
+                with self._open_cache():
                     if self._db_conn is None or generation != self._cache_generation:
                         return None
                     self._db_conn.execute(
@@ -1635,7 +1728,8 @@ class Plugin:
             return None
         preview, _ = self._read_cache(app_id)
         url = (preview or {}).get("headerImage")
-        with self._db_lock:
+        row = None
+        with self._open_cache():
             if self._db_conn is None:
                 return None
             row = self._db_conn.execute(
@@ -1664,10 +1758,12 @@ class Plugin:
 
     async def _preload_installed(self, ids: List[int]) -> None:
         progress = self._preload
+        lookups = self._network_lookups
         try:
-            for index, app_id in enumerate(ids):
-                if index:
-                    await asyncio.sleep(1)
+            for app_id in ids:
+                # Space out requests to Steam. Saved games only let other calls run in between.
+                await asyncio.sleep(1 if self._network_lookups != lookups else 0)
+                lookups = self._network_lookups
                 if self._rate_limit_until > time.time():
                     progress["state"] = "rate_limited"
                     return
@@ -1704,7 +1800,7 @@ class Plugin:
         await self.stop_preload()
         self._preload = {"state": "idle", "total": 0, "processed": 0, "failed": 0}
         try:
-            with self._db_lock:
+            with self._open_cache():
                 self._invalidate_pending_requests()
                 if self._db_conn is not None:
                     self._db_conn.execute("DELETE FROM game_previews")
@@ -1713,8 +1809,15 @@ class Plugin:
                     self._db_conn.commit()
                     try:
                         self._db_conn.execute("VACUUM")
-                    except Exception:
+                    except sqlite3.OperationalError:
                         pass
+            with self._db_lock:
+                if self._db_conn is None:
+                    # The file could not be opened or moved aside earlier. Clearing may discard it.
+                    self._delete_journals_locked()
+                    self.db_path.unlink(missing_ok=True)
+                    self._create_db_locked()
+                self._damaged_db_path().unlink(missing_ok=True)
             return True
         except Exception as exc:
             decky.logger.error(f"Failed to clear preview cache: {exc}")
@@ -1726,21 +1829,15 @@ class Plugin:
         headers = 0
         size_bytes = 0
         try:
-            with self._db_lock:
+            with self._open_cache():
                 if self._db_conn is not None:
-                    row = self._db_conn.execute(
+                    # One query, so a cache replaced partway cannot leave some of its old counts.
+                    previews, errors, hltb, headers = self._db_conn.execute(
                         "SELECT (SELECT COUNT(*) FROM game_previews), "
-                        "(SELECT COUNT(*) FROM game_previews WHERE is_error = 1)"
+                        "(SELECT COUNT(*) FROM game_previews WHERE is_error = 1), "
+                        "(SELECT COUNT(*) FROM hltb_cache), (SELECT COUNT(*) FROM headers)"
                     ).fetchone()
-                    if row:
-                        entries = int(row[0] or 0)
-                        errors = int(row[1] or 0)
-                    headers = self._db_conn.execute("SELECT COUNT(*) FROM headers").fetchone()[0]
-                    hltb_row = self._db_conn.execute(
-                        "SELECT COUNT(*) FROM hltb_cache"
-                    ).fetchone()
-                    if hltb_row:
-                        entries += int(hltb_row[0] or 0)
+                    entries = previews + hltb
             if self.db_path.exists():
                 size_bytes = self.db_path.stat().st_size
         except Exception as exc:

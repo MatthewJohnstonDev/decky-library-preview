@@ -85,13 +85,17 @@ an offline cache.
   - Detect Steam UI structures defensively, and fall back to Steam's normal behaviour when something is missing.
 - **Layout:**
   - `src/index.tsx`: registration.
-  - `src/previewController.ts`: inspector state and input.
-  - `src/components/`: `LibraryPreviewHost`, `PreviewCard`, `TrailerPlayer`, `AutoScrollDescription`, `SettingsPanel`.
+  - `src/previewController.ts`: inspector state, and when it opens, switches games and closes.
+  - `src/controller/`: the controller's parts. Keep new work in the part it belongs to.
+    - `cardFocus`: which game is selected. `focusWatcher`: noticing that focus or layout changed.
+    - `shortcutInput`: controller, keyboard and mouse. `splitLayout`: narrowing Steam's library.
+    - `previewLoader`: data loading and memory caches. `overlayState`: the state they share.
+  - `src/components/`: `LibraryPreviewHost`, `PreviewCard`, `TrailerPlayer`, `AutoScrollDetails`, `SettingsPanel`.
   - `src/settingsStore.ts`, `diagnosticsStore.ts`, `api.ts`.
   - The backend is `main.py` only: store data, caching and the offline library.
 - **Video:** `rollup.config.js` bundles the full `hls.js` build, worker included, into `dist/index.js` because Decky
   loads a single JS file. Don't add separate worker or asset files.
-- **Tests:** frontend `tests/*.test.mjs` (`frontend`, `controller`, `mountRoot`), backend `tests/test_main.py`.
+- **Tests:** frontend `tests/*.test.mjs` (`frontend`, `controller`, `layout`, `mountRoot`, `settings`), backend `tests/test_main.py`.
 - **Test on the Deck:**
   - R3 opens and closes the inspector from Home and from a Library tab.
   - D-pad browsing and switching tabs update it.

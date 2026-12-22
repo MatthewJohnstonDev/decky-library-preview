@@ -33,7 +33,7 @@ Use **Y** or **F5** to mute or unmute a trailer. The footer shows available acti
 
 ## Offline library
 
-The plugin saves store details and header artwork as you browse. Before travelling, open **Offline Library → Preload Installed Games** while connected. Preloading runs in the background and can be stopped from the same panel. It skips non-Steam shortcuts and uses Steam, plus ProtonDB and HowLongToBeat when enabled. If Steam limits requests, try again later. Already cached items are reused.
+The plugin saves store details and header artwork as you browse. Before travelling, open **Offline Library → Preload Installed Games** while connected. Preloading runs in the background and can be stopped from the same panel. It skips non-Steam shortcuts and uses Steam, plus ProtonDB and HowLongToBeat when enabled. If Steam limits requests, try again later. Games that are already cached are skipped quickly, so you can stop and resume.
 
 An **Offline** label appears when the browser reports no connection or a store connection fails. **Cached** marks older data while the plugin tries to refresh it. Videos and screenshot slideshows require a connection.
 
@@ -59,7 +59,7 @@ Library Preview has no analytics or telemetry, and nothing is sent to its develo
 | HowLongToBeat | When **HowLongToBeat Time** isn't Off | The game's Steam title, including for Heroic games matched to Steam |
 | HowLongToBeat | When **Look Up Non-Steam Games** is also on | The shortcut's library name, including for matched Heroic games when the Steam title is unavailable |
 
-Store details, header artwork and HowLongToBeat times are saved in `~/homebrew/data/decky-library-preview/`, and **Clear Offline Cache** deletes them. Settings are saved in `~/homebrew/settings/decky-library-preview/`. Error logs name games by app ID, not by title.
+Store details, header artwork and HowLongToBeat times are saved in `~/homebrew/data/decky-library-preview/`, and **Clear Offline Cache** deletes them. Settings are saved in `~/homebrew/settings/decky-library-preview/`. If either file is damaged, the plugin starts a new one and keeps the damaged copy beside it. Error logs name games by app ID, not by title.
 
 ## Compatibility
 
