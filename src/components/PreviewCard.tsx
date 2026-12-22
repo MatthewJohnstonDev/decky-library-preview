@@ -9,9 +9,14 @@ import type {
   ViewportSize,
 } from "../types";
 import { useArtworkTint } from "../utils/artworkTint";
-import { mediaState } from "../utils/media";
+import {
+  compactMediaActionLabel,
+  mediaState,
+  resolveFooterHintsLayout,
+} from "../utils/media";
 import { computeSplitInspectorPosition, inspectorScale } from "../utils/positioning";
 import {
+  formatReviewCount,
   getDeckBadgeInfo,
   getHltbTimes,
   getProtonDbBadgeInfo,
@@ -23,14 +28,18 @@ import {
 } from "../utils/reviewHelpers";
 import type { FooterHintsSlot } from "../utils/splitHost";
 import { AutoScrollDetails } from "./AutoScrollDetails";
-import { ClockIcon, DeckIcon, ProtonIcon, ShortcutIcon } from "./DetailIcons";
+import { ClockIcon, DeckIcon, MixedReviewIcon, ProtonIcon, ShortcutIcon } from "./DetailIcons";
 import { ShortcutButton } from "./ShortcutButton";
 import { TrailerPlayer } from "./TrailerPlayer";
 
 // Three or four lines. With less room than this, everything below the player scrolls together.
 const MIN_DESCRIPTION_HEIGHT = 84;
-// Below this width the title and ratings use smaller text.
+// Below this width the title and ratings use a denser layout.
 const NARROW_WIDTH = 340;
+
+function normalizeTitleForCompare(value: string): string {
+  return value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+}
 
 interface PreviewCardProps {
   target: CardTarget;
@@ -41,6 +50,8 @@ interface PreviewCardProps {
   localOverview: LocalAppOverview | null;
   hltb: HltbData | null;
   trailerMutedOverride?: boolean | null;
+  trailerFailed?: boolean;
+  onTrailerFailed?: (failed: boolean) => void;
   mediaCycleIndex?: number;
   deferTrailer?: boolean;
   offline?: boolean;
@@ -61,6 +72,8 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
   localOverview,
   hltb,
   trailerMutedOverride,
+  trailerFailed = false,
+  onTrailerFailed,
   mediaCycleIndex = 0,
   deferTrailer = false,
   offline = false,
@@ -82,17 +95,33 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
 
   const scale = inspectorScale(pos.width, pos.height);
   const density = pos.height < 540 ? " dlp-compact" : pos.height < pos.width * 1.4 ? " dlp-wide" : "";
-  const narrow = pos.width < NARROW_WIDTH ? " dlp-narrow" : "";
+  const isNarrow = pos.width < NARROW_WIDTH;
+  const narrow = isNarrow ? " dlp-narrow" : "";
 
   const isLoading = preview === null || preview.status === "loading";
   const isNonSteam = storeAppId === null;
 
-  const media = mediaState(preview, settings, mediaCycleIndex, deferTrailer, offline);
+  const media = mediaState(
+    preview,
+    settings,
+    mediaCycleIndex,
+    deferTrailer,
+    offline,
+    trailerFailed
+  );
   const localOnly = offline || preview?.offline;
   // Keep the name used in the library when a matched shortcut shows another store page's details.
   const title =
     (localOverview?.isNonSteam && localOverview.displayName) ||
     preview?.title || localOverview?.displayName || `Steam App ${target.appId}`;
+  const heroicMatchTitle =
+    localOverview?.isNonSteam &&
+    storeAppId !== null &&
+    preview?.title &&
+    localOverview.displayName &&
+    normalizeTitleForCompare(preview.title) !== normalizeTitleForCompare(localOverview.displayName)
+      ? preview.title
+      : null;
 
   const posterSet = new Set<string>();
   const addPoster = (url: string | null | undefined) => {
@@ -161,39 +190,56 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
     }
   }
 
-  let fallbackNotice = "";
+  let statusNotice = "";
   if (!isLoading && !preview?.shortDescription) {
     if (isNonSteam) {
       // The shortcut label under the title already says this.
     } else if (localOnly && preview?.status !== "ok") {
-      fallbackNotice = "Store details haven’t been saved for this game yet.";
+      statusNotice = "Connect once to save this game’s details.";
     } else if (preview?.status === "rate_limited") {
-      fallbackNotice =
-        "Steam Store API temporarily rate-limited. Try again in a moment.";
-    } else if (
-      preview?.status === "error" ||
-      preview?.status === "not_found"
-    ) {
-      fallbackNotice =
-        "Store details unavailable offline or app is not listed on the Steam Store.";
+      statusNotice = "Steam is limiting requests. Try again later.";
+    } else if (preview?.status === "not_found") {
+      statusNotice = "No Steam Store page found for this game.";
+    } else if (preview?.status === "error") {
+      statusNotice = "Couldn’t load store details. Try again later.";
     }
   }
 
   const recent = settings.showRecentReviews && !isNonSteam ? preview?.recentReviewPercent : null;
   const metacritic = settings.showMetacritic ? preview?.metacriticScore ?? null : null;
 
-  const renderHintsInFooterBar = Boolean(
-    settings.showControlHints && footerHintsSlot
+  const hintsLayout = resolveFooterHintsLayout(
+    footerHintsSlot?.width,
+    settings,
+    keyboardActive
   );
-  const descriptionText = preview?.shortDescription || fallbackNotice;
+  const renderHintsInFooterBar = Boolean(
+    settings.showControlHints && footerHintsSlot && hintsLayout.location === "footer"
+  );
   const showInCardHints = Boolean(
     settings.showControlHints && !renderHintsInFooterBar && !menuOpen
   );
 
   const hasReview = Boolean(effectiveReviewDesc) && !isNonSteam;
   const noReviews = !hasReview && !isNonSteam && Boolean(preview?.reviewsReady);
-  const reviewsLoading = !hasReview && !noReviews && !isNonSteam && isLoading;
-  const ReviewIcon = sentiment === "negative" ? FaThumbsDown : FaThumbsUp;
+  const reviewsLoading =
+    !hasReview &&
+    !noReviews &&
+    !isNonSteam &&
+    (isLoading || (preview?.status === "ok" && preview.reviewsReady === false));
+  const compatLoading =
+    !isNonSteam &&
+    isLoading &&
+    settings.showCompatibilityBadges &&
+    !deckBadge &&
+    !protonBadge;
+  const ReviewIcon =
+    sentiment === "negative"
+      ? FaThumbsDown
+      : sentiment === "mixed"
+        ? MixedReviewIcon
+        : FaThumbsUp;
+  const formattedReviewCount = formatReviewCount(preview?.totalReviews);
 
   const header = (
     <>
@@ -203,6 +249,10 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           <span className="dlp-offline">{localOnly ? "Offline" : "Cached"}</span>
         )}
       </div>
+
+      {heroicMatchTitle && (
+        <div className="dlp-match-cue">Steam match · {heroicMatchTitle}</div>
+      )}
 
       {settings.showGenres && preview?.genres && preview.genres.length > 0 && (
         <div className="dlp-genre-row">
@@ -216,7 +266,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
         <div className="dlp-shortcut-label"><ShortcutIcon />Non-Steam shortcut</div>
       )}
 
-      {(deckBadge || protonBadge) && (
+      {(deckBadge || protonBadge) ? (
         <div className="dlp-compat">
           {deckBadge && (
             <span className={`dlp-chip dlp-deck-${deckBadge.tone}`}>
@@ -230,9 +280,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
             </span>
           )}
         </div>
-      )}
+      ) : compatLoading ? (
+        <div className="dlp-compat dlp-compat-loading" aria-hidden="true">
+          <div className="dlp-shimmer dlp-chip-shimmer" />
+          <div className="dlp-shimmer dlp-chip-shimmer" style={{ width: "42%" }} />
+        </div>
+      ) : null}
 
-      {(hasReview || noReviews || recent != null || metacritic !== null) && (
+      {(hasReview || noReviews || recent != null || metacritic !== null) ? (
         <div className="dlp-scores">
           {hasReview && effectiveReviewPercent !== null && (
             <span className={`dlp-review-score dlp-review-${sentiment}`}>
@@ -246,9 +301,14 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
               </strong>
               {recent != null ? (
                 <span className="dlp-recent">
-                  Last 30 days <b className={`dlp-review-${getReviewSentiment(recent, null)}`}>{recent}%</b>
+                  {hasReview ? "All · " : ""}Last 30 days{" "}
+                  <b className={`dlp-review-${getReviewSentiment(recent, null)}`}>{recent}%</b>
                 </span>
-              ) : hasReview && <span>Steam reviews</span>}
+              ) : hasReview && (
+                <span>
+                  {formattedReviewCount ? `${formattedReviewCount} Steam reviews` : "Steam reviews"}
+                </span>
+              )}
             </div>
           )}
           {metacritic !== null && (
@@ -257,51 +317,65 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
             </span>
           )}
         </div>
-      )}
-      {reviewsLoading && metacritic === null && recent == null && (
-        <div className="dlp-scores"><div className="dlp-shimmer" style={{ width: "70%" }} /></div>
-      )}
+      ) : reviewsLoading ? (
+        <div className="dlp-scores dlp-scores-loading" aria-hidden="true">
+          <div className="dlp-shimmer dlp-score-shimmer" />
+          <div className="dlp-review-text" style={{ flex: 1 }}>
+            <div className="dlp-shimmer" style={{ width: "62%" }} />
+            <div className="dlp-shimmer" style={{ width: "44%" }} />
+          </div>
+        </div>
+      ) : null}
     </>
   );
 
-  const description = !settings.showDescription ? null : isLoading ? (
+  const description = isLoading && settings.showDescription ? (
     <div className="dlp-description dlp-description-loading">
       <div className="dlp-shimmer" style={{ width: "96%" }} />
       <div className="dlp-shimmer" style={{ width: "84%" }} />
       <div className="dlp-shimmer" style={{ width: "72%" }} />
     </div>
-  ) : descriptionText ? (
-    <p className="dlp-description">{descriptionText}</p>
+  ) : settings.showDescription && preview?.shortDescription ? (
+    <p className="dlp-description">{preview.shortDescription}</p>
+  ) : statusNotice ? (
+    <p className="dlp-description dlp-status-notice" role="status">{statusNotice}</p>
   ) : null;
 
   const times = hltbTimes.length > 0 && (
     <div className={`dlp-times${hltbTimes.length > 1 ? " dlp-times-columns" : ""}`} title="HowLongToBeat">
       <ClockIcon />
       {hltbTimes.map(({ label, time }) => (
-        <div key={label} className="dlp-time"><b>{time}</b> <span>{label}</span></div>
+        <div key={label} className="dlp-time">
+          <b>{time}</b>{" "}
+          <span>{isNarrow && hltbTimes.length > 1 && label === "Completionist" ? "100%" : label}</span>
+        </div>
       ))}
     </div>
   );
 
-  const controls = (variant: "footer" | "card") => (
-    <>
-      {muteShortcutLabel && (
-        <ShortcutButton action="mute" shortcut={muteShortcutLabel} variant={variant}>
-          {effectiveMuted ? "Unmute" : "Mute"}
-        </ShortcutButton>
-      )}
-      {mediaCycleShortcutLabel && (
-        <ShortcutButton action="cycle" shortcut={mediaCycleShortcutLabel} variant={variant}>
-          {media.action}
-        </ShortcutButton>
-      )}
-      {toggleShortcutLabel && (
-        <ShortcutButton action="close" shortcut={toggleShortcutLabel} variant={variant}>
-          {variant === "footer" ? "Close Preview" : "Close"}
-        </ShortcutButton>
-      )}
-    </>
-  );
+  const controls = (variant: "footer" | "card", compact = false) => {
+    const mediaLabel = compact ? compactMediaActionLabel(media.action) : media.action;
+    const closeLabel = variant === "footer" && !compact ? "Close Preview" : "Close";
+    return (
+      <>
+        {muteShortcutLabel && (
+          <ShortcutButton action="mute" shortcut={muteShortcutLabel} variant={variant}>
+            {effectiveMuted ? "Unmute" : "Mute"}
+          </ShortcutButton>
+        )}
+        {mediaCycleShortcutLabel && mediaLabel && (
+          <ShortcutButton action="cycle" shortcut={mediaCycleShortcutLabel} variant={variant}>
+            {mediaLabel}
+          </ShortcutButton>
+        )}
+        {toggleShortcutLabel && (
+          <ShortcutButton action="close" shortcut={toggleShortcutLabel} variant={variant}>
+            {closeLabel}
+          </ShortcutButton>
+        )}
+      </>
+    );
+  };
 
   return (
     <>
@@ -316,7 +390,7 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
             height: `${footerHintsSlot.height}px`,
           }}
         >
-          {controls("footer")}
+          {controls("footer", hintsLayout.compact)}
         </div>
       )}
 
@@ -339,17 +413,21 @@ export const PreviewCard: React.FC<PreviewCardProps> = ({
           slideStart={media.slideStart}
           reduceMotion={settings.reduceMotion}
           fallbackTitle={title}
+          collapseWhenEmpty={isNonSteam && !media.trailer && media.slides.length === 0}
+          onDemandActive={media.onDemandActive}
           muted={effectiveMuted}
-          muteShortcutLabel={menuOpen ? null : muteShortcutLabel}
+          menuOpen={menuOpen}
           volume={settings.trailerVolume}
           maxResolution={settings.maxResolution}
           inspectorWidth={pos.width}
           inspectorHeight={pos.height}
+          onTrailerFailed={onTrailerFailed}
         />
 
         <AutoScrollDetails
           key={target.appId}
           active={settings.descriptionSpeed > 0 && !settings.reduceMotion}
+          reduceMotion={settings.reduceMotion}
           speed={settings.descriptionSpeed * scale}
           minDescription={MIN_DESCRIPTION_HEIGHT * scale}
           menuOpen={menuOpen}

@@ -139,3 +139,14 @@ export function getProtonDbBadgeInfo(
   const label = PROTONDB_LABELS[normalized];
   return label ? { label, tier: normalized } : null;
 }
+
+export function formatReviewCount(count: number | null | undefined): string | null {
+  if (typeof count !== "number" || !Number.isFinite(count) || count <= 0) return null;
+  if (count >= 1_000_000) {
+    return `${(count / 1_000_000).toFixed(1).replace(/\.0$/, "")}m`;
+  }
+  if (count >= 1_000) {
+    return `${(count / 1_000).toFixed(1).replace(/\.0$/, "")}k`;
+  }
+  return `${Math.round(count)}`;
+}

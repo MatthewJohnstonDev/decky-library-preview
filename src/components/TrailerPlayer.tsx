@@ -99,14 +99,20 @@ interface TrailerPlayerProps {
   slideStart: number;
   reduceMotion: boolean;
   fallbackTitle?: string;
+  collapseWhenEmpty?: boolean;
+  onDemandActive?: boolean;
   muted: boolean;
-  muteShortcutLabel?: string | null;
+  menuOpen?: boolean;
   volume: number;
   maxResolution: TrailerResolution;
   inspectorWidth: number;
   inspectorHeight: number;
   onReadyStateChange?: (state: "loading" | "ready" | "fallback") => void;
+  onTrailerFailed?: (failed: boolean) => void;
 }
+
+const AUTO_LOADING_DELAY_MS = 900;
+const UNAVAILABLE_NOTICE_MS = 3200;
 
 export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   trailer,
@@ -116,22 +122,29 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   slideStart,
   reduceMotion,
   fallbackTitle,
+  collapseWhenEmpty = false,
+  onDemandActive = false,
   muted,
-  muteShortcutLabel,
+  menuOpen = false,
   volume,
   maxResolution,
   inspectorWidth,
   inspectorHeight,
   onReadyStateChange,
+  onTrailerFailed,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
   const [isVideoReady, setIsVideoReady] = useState(false);
+  const [trailerFailed, setTrailerFailed] = useState(false);
+  const [showLoadingNotice, setShowLoadingNotice] = useState(false);
+  const [showUnavailableNotice, setShowUnavailableNotice] = useState(false);
   const [videoAspectRatio, setVideoAspectRatio] = useState<number | null>(null);
   const [posterIndex, setPosterIndex] = useState(0);
   const [slideOffset, setSlideOffset] = useState(0);
-  const slideIndex = slideStart + slideOffset;
+  const [failedSlides, setFailedSlides] = useState<number[]>([]);
   const [badgeFaded, setBadgeFaded] = useState(false);
+  const [badgeRevealNonce, setBadgeRevealNonce] = useState(0);
 
   const activeTrailer = trailer;
   const candidatesKey = posterCandidates.join("|");
@@ -143,6 +156,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
 
   useEffect(() => {
     setSlideOffset(0);
+    setFailedSlides([]);
   }, [slidesKey, reduceMotion, trailer]);
 
   const effectivePoster =
@@ -152,15 +166,47 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   const hasPlayableTrailer = Boolean(
     activeTrailer && (activeTrailer.hlsUrl || resolvedDashAv1Url || fallbackDirectUrl)
   );
-  const showSlideshow = slidesList.length > 0 && (!hasPlayableTrailer || !isVideoReady);
-  const activePosterUrl = showSlideshow
-    ? slidesList[slideIndex % slidesList.length]
-    : effectivePoster;
+  const validSlides = slidesList.reduce<Array<{ url: string; index: number }>>((acc, url, index) => {
+    if (!failedSlides.includes(index)) acc.push({ url, index });
+    return acc;
+  }, []);
+  // Keep the poster steady while a trailer is buffering; only fall back to screenshots once
+  // there is no playable trailer or every video source has failed.
+  const showSlideshow = validSlides.length > 0 && (!hasPlayableTrailer || trailerFailed);
+  const currentSlidePos = validSlides.length > 0 ? (slideStart + slideOffset) % validSlides.length : 0;
+  const currentSlide = showSlideshow ? validSlides[currentSlidePos] : null;
+  const activePosterUrl = currentSlide ? currentSlide.url : effectivePoster;
+
+  // Immediate feedback when the user requests on-demand playback; delayed subtle label for auto mode.
+  useEffect(() => {
+    if (!hasPlayableTrailer || isVideoReady || trailerFailed) {
+      setShowLoadingNotice(false);
+      return;
+    }
+    if (onDemandActive) {
+      setShowLoadingNotice(true);
+      return;
+    }
+    setShowLoadingNotice(false);
+    const id = window.setTimeout(() => setShowLoadingNotice(true), AUTO_LOADING_DELAY_MS);
+    return () => window.clearTimeout(id);
+  }, [hasPlayableTrailer, isVideoReady, trailerFailed, onDemandActive]);
+
+  // Brief failure notice when all trailer sources fail.
+  useEffect(() => {
+    if (!trailerFailed) {
+      setShowUnavailableNotice(false);
+      return;
+    }
+    setShowUnavailableNotice(true);
+    const id = window.setTimeout(() => setShowUnavailableNotice(false), UNAVAILABLE_NOTICE_MS);
+    return () => window.clearTimeout(id);
+  }, [trailerFailed]);
 
   // Auto-fade the video audio/trailer badge after 2.4s so the trailer breathes cleanly;
   // resurface briefly whenever mute state, trailer, or media mode changes.
   useEffect(() => {
-    if (!hasPlayableTrailer || !isVideoReady) {
+    if (!hasPlayableTrailer || !isVideoReady || trailerFailed) {
       setBadgeFaded(false);
       return;
     }
@@ -172,19 +218,21 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   }, [
     hasPlayableTrailer,
     isVideoReady,
+    trailerFailed,
     muted,
+    badgeRevealNonce,
     activeTrailer?.hlsUrl,
     resolvedDashAv1Url,
     fallbackDirectUrl,
   ]);
 
   useEffect(() => {
-    if (reduceMotion || !showSlideshow || slidesList.length <= 1) return;
+    if (reduceMotion || !showSlideshow || validSlides.length <= 1) return;
     const id = window.setInterval(() => {
-      setSlideOffset((prev) => (prev + 1) % slidesList.length);
+      setSlideOffset((prev) => (prev + 1) % validSlides.length);
     }, 3000);
     return () => window.clearInterval(id);
-  }, [reduceMotion, showSlideshow, slidesList.length, slidesKey, slideStart]);
+  }, [reduceMotion, showSlideshow, validSlides.length, slidesKey, slideStart]);
 
   // Sync mute and volume without tearing down the stream
   useEffect(() => {
@@ -197,7 +245,9 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
   useEffect(() => {
     const video = videoRef.current;
     setIsVideoReady(false);
+    setTrailerFailed(false);
     setVideoAspectRatio(null);
+    onTrailerFailed?.(false);
 
     if (!video || !hasPlayableTrailer || !activeTrailer) {
       onReadyStateChange?.("fallback");
@@ -277,7 +327,9 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
       if (cancelled) return;
       stopCurrentSource();
       setIsVideoReady(false);
+      setTrailerFailed(true);
       setVideoAspectRatio(null);
+      onTrailerFailed?.(true);
       onReadyStateChange?.("fallback");
     };
 
@@ -454,11 +506,19 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
     maxResolution,
   ]);
 
-  return (
-    <div
-      className="dlp-media"
-      style={mediaFrameSize(inspectorWidth, inspectorHeight, hasPlayableTrailer ? videoAspectRatio : null)}
-    >
+  if (collapseWhenEmpty && !activePosterUrl && !hasPlayableTrailer && !showSlideshow) {
+    return null;
+  }
+
+  const frameStyle = mediaFrameSize(
+    inspectorWidth,
+    inspectorHeight,
+    hasPlayableTrailer && !trailerFailed ? videoAspectRatio : null
+  );
+  const hasSideGutters = frameStyle.width < inspectorWidth - 1;
+
+  const mediaNode = (
+    <div className="dlp-media" style={frameStyle}>
       {activePosterUrl ? (
         <img
           className="dlp-poster"
@@ -466,7 +526,11 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
           alt=""
           draggable={false}
           onError={() => {
-            if (!showSlideshow) {
+            if (currentSlide) {
+              setFailedSlides((prev) =>
+                prev.includes(currentSlide.index) ? prev : [...prev, currentSlide.index]
+              );
+            } else {
               setPosterIndex((prev) => prev + 1);
             }
           }}
@@ -476,7 +540,7 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
           <span>{fallbackTitle || ""}</span>
         </div>
       )}
-      {hasPlayableTrailer && (
+      {hasPlayableTrailer && !trailerFailed && (
         <video
           ref={videoRef}
           className={`dlp-video ${isVideoReady ? "dlp-video-ready" : ""}`}
@@ -487,14 +551,21 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
           preload="auto"
         />
       )}
-      {hasPlayableTrailer && isVideoReady ? (
+      {hasPlayableTrailer && isVideoReady && !trailerFailed ? (
         <button
           type="button"
           tabIndex={-1}
-          disabled={!muteShortcutLabel}
-          data-dlp-action={muteShortcutLabel ? "mute" : undefined}
+          disabled={menuOpen}
+          data-dlp-action={menuOpen ? undefined : "audio"}
           aria-label={muted ? "Unmute" : "Mute"}
           onMouseDown={event => event.preventDefault()}
+          onTouchStart={event => {
+            if (badgeFaded) {
+              event.preventDefault();
+              event.stopPropagation();
+              setBadgeRevealNonce((n) => n + 1);
+            }
+          }}
           className={`dlp-action dlp-trailer-badge${
             badgeFaded ? " dlp-trailer-badge-faded" : ""
           }`}
@@ -502,14 +573,28 @@ export const TrailerPlayer: React.FC<TrailerPlayerProps> = ({
           {muted ? <FaVolumeMute /> : <FaVolumeUp />}
           {trailerLabel && <span>{trailerLabel}</span>}
         </button>
+      ) : showLoadingNotice ? (
+        <div className="dlp-trailer-badge dlp-trailer-status" role="status">
+          <span>{onDemandActive ? "Loading trailer…" : "Loading…"}</span>
+        </div>
       ) : showSlideshow ? (
         <div className="dlp-trailer-badge">
           <FaImages />
           <span>
-            {(slideIndex % slidesList.length) + 1}/{slidesList.length}
+            {currentSlidePos + 1}/{validSlides.length}
           </span>
         </div>
       ) : null}
+      {showUnavailableNotice && (
+        <div className="dlp-trailer-notice" role="status">
+          Trailer unavailable
+        </div>
+      )}
     </div>
   );
+
+  if (hasSideGutters) {
+    return <div className="dlp-media-stage">{mediaNode}</div>;
+  }
+  return mediaNode;
 };

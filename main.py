@@ -1772,15 +1772,13 @@ class Plugin:
                     progress["state"] = "rate_limited"
                     return
                 if data.get("offline"):
-                    progress["state"] = "error"
+                    progress["state"] = "offline"
                     return
                 if data.get("status") != "ok":
                     progress["failed"] += 1
                 else:
                     await self.get_preview_extra(app_id, "recent")
-                    header = await self.get_header_art(app_id)
-                    if not header:
-                        progress["failed"] += 1
+                    await self.get_header_art(app_id)
                     if self.settings["hltbDisplay"] != "off" and data.get("title"):
                         await self.get_hltb_time(app_id, data["title"])
                 progress["processed"] += 1
@@ -1823,21 +1821,60 @@ class Plugin:
             decky.logger.error(f"Failed to clear preview cache: {exc}")
             return False
 
-    async def get_cache_stats(self) -> Dict[str, Any]:
+    async def get_cache_stats(self, installed_ids: Optional[List[int]] = None) -> Dict[str, Any]:
         entries = 0
         errors = 0
         headers = 0
+        saved_games = 0
+        installed_total = 0
+        installed_saved = 0
+        installed_headers = 0
         size_bytes = 0
+        valid_installed = (
+            {i for i in installed_ids if type(i) is int and 0 < i < 2147483648}
+            if isinstance(installed_ids, list)
+            else set()
+        )
+        installed_total = len(valid_installed)
         try:
             with self._open_cache():
                 if self._db_conn is not None:
-                    # One query, so a cache replaced partway cannot leave some of its old counts.
-                    previews, errors, hltb, headers = self._db_conn.execute(
+                    # Read all tables before assigning counts so a damaged cache replaced partway
+                    # through cannot mix old and new figures.
+                    previews, db_errors, hltb, db_headers = self._db_conn.execute(
                         "SELECT (SELECT COUNT(*) FROM game_previews), "
                         "(SELECT COUNT(*) FROM game_previews WHERE is_error = 1), "
                         "(SELECT COUNT(*) FROM hltb_cache), (SELECT COUNT(*) FROM headers)"
                     ).fetchone()
+                    preview_rows = self._db_conn.execute(
+                        "SELECT app_id, is_error, data_json FROM game_previews"
+                    ).fetchall()
+                    header_rows = (
+                        self._db_conn.execute("SELECT app_id FROM headers").fetchall()
+                        if valid_installed
+                        else []
+                    )
+
+                    usable_ids = set()
+                    for app_id, is_err, raw_json in preview_rows:
+                        if not is_err:
+                            usable_ids.add(app_id)
+                            continue
+                        try:
+                            parsed = json.loads(raw_json) if isinstance(raw_json, str) else None
+                            if isinstance(parsed, dict) and parsed.get("status") == "ok":
+                                usable_ids.add(app_id)
+                        except (ValueError, TypeError):
+                            pass
+
                     entries = previews + hltb
+                    errors = db_errors
+                    headers = db_headers
+                    saved_games = len(usable_ids)
+                    if valid_installed:
+                        header_ids = {row[0] for row in header_rows}
+                        installed_saved = len(usable_ids & valid_installed)
+                        installed_headers = len(header_ids & valid_installed)
             if self.db_path.exists():
                 size_bytes = self.db_path.stat().st_size
         except Exception as exc:
@@ -1848,5 +1885,9 @@ class Plugin:
             "errors": errors,
             "sizeBytes": size_bytes,
             "headers": headers,
+            "savedGames": saved_games,
+            "installedTotal": installed_total,
+            "installedSaved": installed_saved,
+            "installedHeaders": installed_headers,
             "preload": dict(self._preload),
         }

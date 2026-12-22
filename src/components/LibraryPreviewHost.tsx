@@ -68,6 +68,8 @@ const OverlayContent: React.FC<{ state: PreviewOverlayState }> = ({ state }) => 
           localOverview={state.activeLocalOverview}
           hltb={state.activeHltb}
           trailerMutedOverride={state.activeTrailerMuted}
+          trailerFailed={state.activeTrailerFailed}
+          onTrailerFailed={(failed) => previewController.setTrailerFailed(failed)}
           mediaCycleIndex={state.activeMediaCycleIndex}
           deferTrailer={state.deferTrailer}
           offline={state.offline}

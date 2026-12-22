@@ -1,5 +1,5 @@
-import React, { useLayoutEffect, useRef, useState } from "react";
-import { detailsLayout } from "../utils/detailsLayout";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { DETAILS_SCROLL_EVENT, detailsLayout } from "../utils/detailsLayout";
 
 interface AutoScrollDetailsProps {
   /** Title, badges and ratings. */
@@ -10,6 +10,7 @@ interface AutoScrollDetailsProps {
   hints: React.ReactNode;
   menuOpen: boolean;
   active: boolean;
+  reduceMotion?: boolean;
   speed: number;
   minDescription: number;
 }
@@ -22,7 +23,8 @@ const FADE_IN_MS = 260;
 type ScrollMaskState = "none" | "top" | "mid" | "bottom";
 
 // Only the description moves while there is room for the rest. On short panels everything below the
-// player moves together. Remount for each new game.
+// player moves together. In-card hints stay pinned outside the scroll container so Close stays reachable.
+// Remount for each new game.
 export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
   header,
   children,
@@ -30,6 +32,7 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
   hints,
   menuOpen,
   active,
+  reduceMotion = false,
   speed,
   minDescription,
 }) => {
@@ -38,8 +41,11 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
   const descriptionRef = useRef<HTMLDivElement | null>(null);
   const textRef = useRef<HTMLDivElement | null>(null);
   const manual = useRef(false);
+  const resumeOffsetRef = useRef(0);
+  const takeOverRef = useRef<(() => void) | null>(null);
   const [{ pinned, overflow }, setLayout] = useState({ pinned: true, overflow: 0 });
   const [maskState, setMaskState] = useState<ScrollMaskState>("none");
+  const [manualActive, setManualActive] = useState(false);
 
   useLayoutEffect(() => {
     const panel = panelRef.current;
@@ -72,6 +78,33 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
     return () => ro.disconnect();
   }, [minDescription]);
 
+  // Allow keyboard PageUp/PageDown and controller right-stick scrolling to scroll overflowing text.
+  useEffect(() => {
+    const panel = panelRef.current;
+    const win = panel?.ownerDocument?.defaultView;
+    if (!win) return;
+    const onScrollRequest = (evt: Event) => {
+      if (menuOpen || !overflow) return;
+      const detail = (evt as CustomEvent<{ delta?: number; page?: number } | undefined>).detail;
+      const viewportEl = pinned ? descriptionRef.current : panelRef.current;
+      if (!viewportEl) return;
+      takeOverRef.current?.();
+      manual.current = true;
+      setManualActive(true);
+      const step = typeof detail?.delta === "number"
+        ? detail.delta
+        : (detail?.page ?? 1) * Math.max(60, Math.round(viewportEl.clientHeight * 0.8));
+      const nextTop = Math.max(0, Math.min(viewportEl.scrollHeight - viewportEl.clientHeight, viewportEl.scrollTop + step));
+      if (typeof viewportEl.scrollTo === "function") {
+        viewportEl.scrollTo({ top: nextTop, behavior: reduceMotion ? "auto" : "smooth" });
+      } else {
+        viewportEl.scrollTop = nextTop;
+      }
+    };
+    win.addEventListener(DETAILS_SCROLL_EVENT, onScrollRequest);
+    return () => win.removeEventListener(DETAILS_SCROLL_EVENT, onScrollRequest);
+  }, [menuOpen, overflow, pinned, reduceMotion]);
+
   useLayoutEffect(() => {
     const viewportEl = pinned ? descriptionRef.current : panelRef.current;
     const contentEl = pinned ? textRef.current : bodyRef.current;
@@ -80,6 +113,8 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
     if (resting) resting.scrollTop = 0;
 
     if (!overflow) {
+      resumeOffsetRef.current = 0;
+      takeOverRef.current = null;
       setMaskState("none");
       return;
     }
@@ -95,6 +130,7 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
     viewportEl.addEventListener("scroll", syncMask, { passive: true });
 
     if (!active || manual.current || typeof contentEl.animate !== "function") {
+      takeOverRef.current = null;
       syncMask();
       return () => viewportEl.removeEventListener("scroll", syncMask);
     }
@@ -105,7 +141,7 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
 
     const play = (frames: Keyframe[], duration: number, delay: number, done: () => void) => {
       animation?.cancel();
-      animation = contentEl.animate(frames, { duration, delay, fill: "both" });
+      animation = contentEl.animate(frames, { duration: Math.max(1, duration), delay, fill: "both" });
       animation.onfinish = done;
     };
 
@@ -115,10 +151,12 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
         2000 / speed, TOP_PAUSE_MS, scrollToBottom);
     }
 
-    function scrollToBottom() {
-      setMaskState("mid");
-      play([{ transform: nearTop }, { transform: bottom }],
-        (overflow - 2) * 1000 / speed, 0, fadeAtBottom);
+    function scrollToBottom(fromOffset = 2) {
+      const clamped = Math.max(0, Math.min(overflow, fromOffset));
+      const remaining = Math.max(1, overflow - clamped);
+      setMaskState(clamped <= 2 ? "mid" : "mid");
+      play([{ transform: `translate3d(0, -${clamped}px, 0)` }, { transform: bottom }],
+        remaining * 1000 / speed, 0, fadeAtBottom);
     }
 
     function fadeAtBottom() {
@@ -128,6 +166,7 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
     }
 
     function fadeAtTop() {
+      resumeOffsetRef.current = 0;
       setMaskState("top");
       play([{ transform: top, opacity: 0 }, { transform: top, opacity: 1 }],
         FADE_IN_MS, 0, startCycle);
@@ -140,20 +179,36 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
       animation = undefined;
     };
 
+    const currentOffset = () =>
+      Math.max(0, viewportEl.getBoundingClientRect().top - contentEl.getBoundingClientRect().top);
+
     // Hand the current reading position to native scrolling until the game changes.
     const takeOver = () => {
       if (!animation) return;
       manual.current = true;
-      const offset = viewportEl.getBoundingClientRect().top - contentEl.getBoundingClientRect().top;
+      setManualActive(true);
+      const offset = currentOffset();
+      resumeOffsetRef.current = offset;
       cancel();
       viewportEl.scrollTop = offset;
       syncMask();
     };
+    takeOverRef.current = takeOver;
 
-    startCycle();
+    // Preserve the reader's place if late playtime updates adjust overflow while scrolling.
+    const savedOffset = Math.min(resumeOffsetRef.current, overflow);
+    if (savedOffset > 2) {
+      scrollToBottom(savedOffset);
+    } else {
+      startCycle();
+    }
     viewportEl.addEventListener("wheel", takeOver, { passive: true });
     viewportEl.addEventListener("touchstart", takeOver, { passive: true });
     return () => {
+      if (animation) {
+        resumeOffsetRef.current = currentOffset();
+      }
+      takeOverRef.current = null;
       cancel();
       viewportEl.removeEventListener("scroll", syncMask);
       viewportEl.removeEventListener("wheel", takeOver);
@@ -162,27 +217,31 @@ export const AutoScrollDetails: React.FC<AutoScrollDetailsProps> = ({
   }, [active, speed, overflow, pinned]);
 
   const mask = maskState === "none" ? "" : ` dlp-details-mask-${maskState}`;
+  const showManualScrollbar = overflow > 0 && (!active || manualActive);
+  const manualClass = showManualScrollbar ? " dlp-scrollable-manual" : "";
   const pointerEvents = overflow && !menuOpen ? "auto" : "none";
 
   return (
-    <div
-      ref={panelRef}
-      className={`dlp-details${pinned ? " dlp-details-pinned" : mask}`}
-      style={{ pointerEvents: pinned ? "none" : pointerEvents }}
-      onMouseDown={event => event.preventDefault()}
-    >
-      <div ref={bodyRef} className="dlp-body">
-        <div className={`dlp-header${children ? " dlp-header-ruled" : ""}`}>{header}</div>
-        <div
-          ref={descriptionRef}
-          className={`dlp-description-viewport${pinned ? mask : ""}`}
-          style={{ pointerEvents: pinned ? pointerEvents : undefined }}
-        >
-          <div ref={textRef}>{children}</div>
+    <>
+      <div
+        ref={panelRef}
+        className={`dlp-details${pinned ? " dlp-details-pinned" : `${mask}${manualClass}`}`}
+        style={{ pointerEvents: pinned ? "none" : pointerEvents }}
+        onMouseDown={event => event.preventDefault()}
+      >
+        <div ref={bodyRef} className="dlp-body">
+          <div className={`dlp-header${children ? " dlp-header-ruled" : ""}`}>{header}</div>
+          <div
+            ref={descriptionRef}
+            className={`dlp-description-viewport${pinned ? `${mask}${manualClass}` : ""}`}
+            style={{ pointerEvents: pinned ? pointerEvents : undefined }}
+          >
+            <div ref={textRef}>{children}</div>
+          </div>
+          <div className="dlp-footer">{footer}</div>
         </div>
-        <div className="dlp-footer">{footer}</div>
-        <div className="dlp-hints">{hints}</div>
       </div>
-    </div>
+      {hints && <div className="dlp-hints">{hints}</div>}
+    </>
   );
 };

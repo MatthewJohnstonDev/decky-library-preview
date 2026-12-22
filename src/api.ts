@@ -65,6 +65,9 @@ export async function clearPreviewCache(): Promise<boolean> {
   return call<[], boolean>("clear_cache");
 }
 
-export async function fetchCacheStats(): Promise<CacheStats> {
+export async function fetchCacheStats(installedIds?: number[]): Promise<CacheStats> {
+  if (installedIds && installedIds.length > 0) {
+    return call<[number[]], CacheStats>("get_cache_stats", installedIds);
+  }
   return call<[], CacheStats>("get_cache_stats");
 }

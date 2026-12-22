@@ -34,12 +34,16 @@ export function computeMediaAspectRatio(
   return videoWidth / videoHeight;
 }
 
-// Leave room for a few readable lines even on a short display with a portrait trailer.
+// Leave room for a few readable lines even on a short display, and cap portrait/tall trailers
+// near half the inspector height so title, badges and reviews remain visible.
 const MIN_DETAILS_HEIGHT = 96;
+const MAX_TALL_MEDIA_HEIGHT_RATIO = 0.5;
 
 export function mediaFrameSize(width: number, height: number, aspect: number | null) {
   const ratio = aspect && Number.isFinite(aspect) && aspect > 0 ? aspect : DEFAULT_MEDIA_ASPECT_RATIO;
-  const frameWidth = Math.min(width, Math.max(0, height - MIN_DETAILS_HEIGHT) * ratio);
+  const detailsCap = Math.max(0, height - MIN_DETAILS_HEIGHT);
+  const maxHeight = ratio < 1 ? Math.min(detailsCap, height * MAX_TALL_MEDIA_HEIGHT_RATIO) : detailsCap;
+  const frameWidth = Math.min(width, maxHeight * ratio);
   return { width: frameWidth, height: frameWidth / ratio };
 }
 

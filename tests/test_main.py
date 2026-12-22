@@ -1647,6 +1647,30 @@ class TestHltbSupport(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(*(line.split("title lookup ")[1][:8] for line in title_logs))
         self.assertNotIn("Private", "\n".join(logs.output))
 
+    async def test_cache_stats_installed_readiness_and_offline_preload_state(self) -> None:
+        # App 10: usable saved details + header; App 20: saved details kept across refresh failure;
+        # App 30: cached error only; App 40: HLTB only; App 50: installed but unsaved.
+        self.plugin._write_cache(10, {"appId": 10, "status": "ok", "title": "Alpha"}, False)
+        self.plugin._write_cache(20, {"appId": 20, "status": "ok", "title": "Beta"}, True)
+        self.plugin._write_cache(30, {"appId": 30, "status": "error", "title": None}, True)
+        self.plugin._write_hltb_cache("40:delta", {"status": "ok", "mainHours": 5}, False)
+        self.plugin._db_conn.execute(
+            "INSERT OR REPLACE INTO headers VALUES (?, ?, ?, ?, ?)",
+            (10, "https://shared.fastly.steamstatic.com/10.jpg", "image/jpeg", b"img", main.time.time()),
+        )
+        self.plugin._db_conn.commit()
+
+        stats = await self.plugin.get_cache_stats([10, 20, 30, 50, 10, -5, 2500000000])
+        self.assertEqual(stats["savedGames"], 2)
+        self.assertEqual(stats["installedTotal"], 4)
+        self.assertEqual(stats["installedSaved"], 2)
+        self.assertEqual(stats["installedHeaders"], 1)
+
+        with patch.object(self.plugin, "_fetch_json_sync", side_effect=OSError("offline")):
+            self.assertTrue(await self.plugin.start_preload([50]))
+            await self.plugin._preload_task
+        self.assertEqual(self.plugin._preload["state"], "offline")
+
 
 if __name__ == "__main__":
     unittest.main()

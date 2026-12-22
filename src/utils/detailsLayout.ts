@@ -1,3 +1,5 @@
+export const DETAILS_SCROLL_EVENT = "dlp-scroll-details";
+
 export interface DetailsHeights {
   /** Space below the player. */
   available: number;

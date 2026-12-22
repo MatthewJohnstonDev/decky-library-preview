@@ -24,6 +24,7 @@ export interface PreviewOverlayState {
   activeLocalOverview: LocalAppOverview | null;
   activeHltb: HltbData | null;
   activeTrailerMuted: boolean | null;
+  activeTrailerFailed: boolean;
   activeMediaCycleIndex: number;
   deferTrailer: boolean;
   offline: boolean;
@@ -46,6 +47,7 @@ export const CLOSED_PREVIEW = {
   activeLocalOverview: null,
   activeHltb: null,
   activeTrailerMuted: null,
+  activeTrailerFailed: false,
   activeMediaCycleIndex: 0,
 } satisfies Partial<PreviewOverlayState>;
 

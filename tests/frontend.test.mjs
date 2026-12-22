@@ -1,6 +1,11 @@
 import test from "node:test";
 import { DEFAULT_SETTINGS } from "../src/types.ts";
-import { mediaState } from "../src/utils/media.ts";
+import {
+  compactMediaActionLabel,
+  mediaState,
+  resolveBindingChange,
+  resolveFooterHintsLayout,
+} from "../src/utils/media.ts";
 
 test("manual playback starts with artwork, skips unplayable sources and returns to artwork", () => {
   const preview = { status: "ok", trailers: [{dashUrl: "x"}, {mp4Url: "a"}, {hlsUrl: "b"}], screenshots: ["c"] };
@@ -53,6 +58,7 @@ import {
 } from "../src/utils/appIdExtractor.ts";
 import {
   formatHltbHours,
+  formatReviewCount,
   getDeckBadgeInfo,
   getHltbTimes,
   getMuteShortcutButtonCode,
@@ -1103,4 +1109,67 @@ test("dashMpdToHlsPlaylists handles SegmentTimeline templates and exact segment 
   assert.ok(video.includes("https://cdn.example/t/seg-v0-0.m4s"));
   assert.ok(video.includes("https://cdn.example/t/seg-v0-2000.m4s"));
   assert.ok(video.includes("#EXTINF:1.5,\nhttps://cdn.example/t/seg-v0-4000.m4s"));
+});
+
+test("on-demand mode with screenshots only starts on artwork and failed trailers release mute", () => {
+  const slidesOnlyGame = { status: "ok", trailer: null, trailers: [], screenshots: ["s1", "s2"] };
+  const onDemand = { ...DEFAULT_SETTINGS, playbackMode: "on_demand" };
+  assert.deepEqual(mediaState(slidesOnlyGame, onDemand, 0).slides, []);
+  assert.equal(mediaState(slidesOnlyGame, onDemand, 0).action, "View Screenshots");
+  assert.deepEqual(mediaState(slidesOnlyGame, onDemand, 1).slides, ["s1", "s2"]);
+  assert.equal(mediaState(slidesOnlyGame, onDemand, 1).slideStart, 0);
+  assert.equal(mediaState(slidesOnlyGame, onDemand, 1).action, "Next Screenshot");
+  assert.equal(mediaState(slidesOnlyGame, onDemand, 2).action, "Show Artwork");
+  assert.equal(mediaState(slidesOnlyGame, onDemand, 3).action, "View Screenshots");
+
+  const withTrailer = { status: "ok", trailers: [{ mp4Url: "a" }, { mp4Url: "b" }], screenshots: ["s1"] };
+  const active = mediaState(withTrailer, DEFAULT_SETTINGS, 0, false, false, false);
+  assert.equal(active.mute, "y");
+  assert.equal(active.trailerLabel, "Trailer 1/2");
+  const failed = mediaState(withTrailer, DEFAULT_SETTINGS, 0, false, false, true);
+  assert.equal(failed.mute, "none");
+  assert.equal(failed.trailerLabel, null);
+});
+
+test("footer hints layout avoids clipping in tight slots and falls back to the card", () => {
+  assert.deepEqual(resolveFooterHintsLayout(164, DEFAULT_SETTINGS, false), { location: "card", compact: false });
+  assert.deepEqual(resolveFooterHintsLayout(300, DEFAULT_SETTINGS, true), { location: "card", compact: false });
+  assert.deepEqual(resolveFooterHintsLayout(300, DEFAULT_SETTINGS, false), { location: "footer", compact: true });
+  assert.deepEqual(resolveFooterHintsLayout(520, DEFAULT_SETTINGS, true), { location: "footer", compact: false });
+  assert.equal(compactMediaActionLabel("Play Trailer"), "Play");
+  assert.equal(compactMediaActionLabel("Next Media"), "Next");
+  assert.equal(compactMediaActionLabel("View Screenshots"), "Slides");
+  assert.equal(compactMediaActionLabel("Show Artwork"), "Artwork");
+});
+
+test("binding remaps swap colliding shortcuts atomically and preserve deliberate Disabled choices", () => {
+  const swapMute = resolveBindingChange(DEFAULT_SETTINGS, "toggleShortcut", "y");
+  assert.deepEqual(swapMute.patch, { toggleShortcut: "y", muteShortcut: "r3" });
+  assert.equal(swapMute.message, "Preview is now Y. Mute moved to R3.");
+
+  const swapMedia = resolveBindingChange(DEFAULT_SETTINGS, "toggleShortcut", "l3");
+  assert.deepEqual(swapMedia.patch, { toggleShortcut: "l3", mediaCycleShortcut: "r3" });
+  assert.equal(swapMedia.message, "Preview is now L3. Media moved to R3.");
+
+  const disableMute = resolveBindingChange(DEFAULT_SETTINGS, "muteShortcut", "none");
+  assert.deepEqual(disableMute.patch, { muteShortcut: "none" });
+  assert.equal(disableMute.message, null);
+
+  // Moving a Disabled mute onto R3 (Preview) moves Preview to a free button instead of disabling Preview.
+  const disabledMute = { ...DEFAULT_SETTINGS, muteShortcut: "none", mediaCycleShortcut: "l3", toggleShortcut: "r3" };
+  const reassign = resolveBindingChange(disabledMute, "muteShortcut", "r3");
+  assert.deepEqual(reassign.patch, { muteShortcut: "r3", toggleShortcut: "y" });
+  assert.equal(reassign.message, "Mute is now R3. Preview moved to Y.");
+});
+
+test("portrait trailers cap at half the inspector height and review counts format cleanly", () => {
+  const tall = mediaFrameSize(384, 704, computeMediaAspectRatio(720, 1280));
+  assert.equal(tall.height, 352);
+  assert.equal(tall.width / tall.height, 9 / 16);
+
+  assert.equal(formatReviewCount(0), null);
+  assert.equal(formatReviewCount(420), "420");
+  assert.equal(formatReviewCount(12400), "12.4k");
+  assert.equal(formatReviewCount(2000), "2k");
+  assert.equal(formatReviewCount(1500000), "1.5m");
 });

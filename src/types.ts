@@ -174,7 +174,7 @@ export interface PositionedRect {
 }
 
 export interface PreloadStatus {
-  state: "idle" | "running" | "finished" | "stopped" | "rate_limited" | "error";
+  state: "idle" | "running" | "finished" | "stopped" | "offline" | "rate_limited" | "error";
   total: number;
   processed: number;
   failed: number;
@@ -186,4 +186,8 @@ export interface CacheStats {
   entries: number;
   errors: number;
   sizeBytes: number;
+  savedGames?: number;
+  installedTotal?: number;
+  installedSaved?: number;
+  installedHeaders?: number;
 }

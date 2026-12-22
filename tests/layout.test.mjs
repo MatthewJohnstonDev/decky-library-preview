@@ -176,3 +176,99 @@ test("the footer and in-card controls use clickable buttons and keyboard-shaped 
     assert.doesNotMatch(card({ offline: true }), /data-dlp-action="(mute|cycle)"/);
   }
 });
+
+test("narrow cards, tight footers, failed trailers, status notices, and shortcuts render cleanly", () => {
+  const baseProps = {
+    target: { appId: 42 },
+    storeAppId: 42,
+    viewport: { width: 1280, height: 800 },
+    preview: {
+      status: "ok",
+      title: "Northwind",
+      shortDescription: "Summary text",
+      reviewScoreDesc: "Mixed",
+      reviewPercent: 48,
+      totalReviews: 12400,
+      metacriticScore: 72,
+      trailer: { mp4Url: "a" },
+      screenshots: ["s1", "s2"],
+    },
+    hltb: { status: "ok", mainHours: 12, mainExtraHours: 24, completionistHours: 48 },
+    settings: { ...DEFAULT_SETTINGS, autoWidth: false, splitWidth: 280, hltbDisplay: "all" },
+  };
+
+  // Tight 164px footer slot falls back to in-card hints outside .dlp-details; narrow HLTB uses 100%;
+  // review count replaces generic label when recent reviews are off; Mixed uses neutral circle icon.
+  const narrowHtml = renderToStaticMarkup(React.createElement(PreviewCard, {
+    ...baseProps,
+    footerHintsSlot: { left: 200, top: 752, width: 164, height: 48 },
+  }));
+  assert.doesNotMatch(narrowHtml, /dlp-footer-bar-hints/);
+  assert.match(narrowHtml, /dlp-hints-bar/);
+  assert.match(narrowHtml, /12\.4k Steam reviews/);
+  assert.match(narrowHtml, />100%</);
+  assert.match(narrowHtml, /<circle cx="12" cy="12" r="9\.5"/);
+
+  // Failed trailer releases the Mute hint even while screenshots remain available.
+  const failedHtml = renderToStaticMarkup(React.createElement(PreviewCard, {
+    ...baseProps,
+    trailerFailed: true,
+    footerHintsSlot: null,
+  }));
+  assert.doesNotMatch(failedHtml, /data-dlp-action="mute"/);
+  assert.match(failedHtml, /data-dlp-action="close"/);
+
+  // Plain-English store status notices remain visible even when Show Description is off.
+  for (const [preview, expected, offline] of [
+    [{ status: "error", title: "Game", shortDescription: "" }, "Couldn’t load store details. Try again later.", false],
+    [{ status: "not_found", title: "Game", shortDescription: "" }, "No Steam Store page found for this game.", false],
+    [{ status: "rate_limited", title: "Game", shortDescription: "" }, "Steam is limiting requests. Try again later.", false],
+    [{ status: "not_found", title: "Game", shortDescription: "" }, "Connect once to save this game’s details.", true],
+  ]) {
+    const statusHtml = renderToStaticMarkup(React.createElement(PreviewCard, {
+      target: { appId: 42 },
+      storeAppId: 42,
+      viewport: { width: 1280, height: 800 },
+      preview,
+      offline,
+      settings: { ...DEFAULT_SETTINGS, showDescription: false },
+    }));
+    assert.ok(statusHtml.includes(expected), expected);
+    assert.doesNotMatch(statusHtml, /Steam Store API/);
+  }
+
+  // Unmatched shortcut with no artwork collapses .dlp-media instead of repeating the title.
+  const shortcutHtml = renderToStaticMarkup(React.createElement(PreviewCard, {
+    target: { appId: 3012345678 },
+    storeAppId: null,
+    viewport: { width: 1280, height: 800 },
+    preview: { status: "non_steam", title: null, shortDescription: "" },
+    localOverview: { isNonSteam: true, displayName: "Moonlight", artworkCandidates: [] },
+    settings: DEFAULT_SETTINGS,
+  }));
+  assert.doesNotMatch(shortcutHtml, /dlp-media/);
+  assert.equal(shortcutHtml.match(/Moonlight/g)?.length, 1);
+
+  // Heroic match with a different Steam title surfaces a quiet Steam match cue while keeping library title.
+  const heroicHtml = renderToStaticMarkup(React.createElement(PreviewCard, {
+    target: { appId: 3012345678 },
+    storeAppId: 42,
+    viewport: { width: 1280, height: 800 },
+    preview: { status: "ok", title: "Control Ultimate Edition", shortDescription: "Summary" },
+    localOverview: { isNonSteam: true, displayName: "Control (Epic)", artworkCandidates: [] },
+    settings: DEFAULT_SETTINGS,
+  }));
+  assert.match(heroicHtml, /<h3 class="dlp-title">Control \(Epic\)<\/h3>/);
+  assert.match(heroicHtml, /Steam match · Control Ultimate Edition/);
+
+  // Loading state reserves compatibility & score rows so async arrival avoids layout shifts.
+  const loadingHtml = renderToStaticMarkup(React.createElement(PreviewCard, {
+    target: { appId: 42 },
+    storeAppId: 42,
+    viewport: { width: 1280, height: 800 },
+    preview: { status: "loading", title: "Northwind", shortDescription: "" },
+    settings: DEFAULT_SETTINGS,
+  }));
+  assert.match(loadingHtml, /dlp-compat-loading/);
+  assert.match(loadingHtml, /dlp-scores-loading/);
+});

@@ -13,6 +13,8 @@ import type { PreviewOverlayState } from "./overlayState";
 export const KEYBOARD_SIMULATOR = 2;
 export const MOUSE = 3;
 const HOVER_DEBOUNCE_MS = 180;
+const RIGHT_STICK_DEADZONE = 0.35;
+const RIGHT_STICK_POLL_MS = 60;
 
 interface ShortcutHost {
   getState(): PreviewOverlayState;
@@ -29,12 +31,20 @@ interface ShortcutHost {
   togglePreview(promptedAppId?: number): boolean;
   cycleMedia(): void;
   toggleMute(): void;
+  scrollDetails(options: { delta?: number; page?: number }): void;
   dismiss(): void;
 }
 
 function capture(evt: Event): void {
-  evt.preventDefault();
-  evt.stopPropagation();
+  evt.preventDefault?.();
+  evt.stopPropagation?.();
+}
+
+function isEditableTarget(target: HTMLElement | null): boolean {
+  return Boolean(
+    target?.isContentEditable ||
+    target?.closest?.('input, textarea, select, [role="textbox"], [role="searchbox"]')
+  );
 }
 
 function isTouch(evt: MouseEvent): boolean {
@@ -49,6 +59,7 @@ export class ShortcutInput {
   private readonly host: ShortcutHost;
   private readonly cleanups: Array<() => void> = [];
   private hoverTimer: number | null = null;
+  private stickTimer: number | null = null;
   // Chromium sends mouseover when the grid scrolls or reflows under a still pointer, and for
   // touch taps. Only a real move counts as mouse use, until the next D-pad or button press.
   private pointerMoved = false;
@@ -72,11 +83,39 @@ export class ShortcutInput {
       listen<CustomEvent>(win, "vgp_onbuttondown", (evt) => this.handleButton(evt), early),
       listen<CustomEvent>(win, "vgp_ondirection", (evt) => this.handleDirection(evt), early),
     );
+    if (typeof win.navigator?.getGamepads === "function") {
+      this.stickTimer = window.setInterval(() => this.pollRightStick(), RIGHT_STICK_POLL_MS);
+    }
   }
 
   stop(): void {
     this.cancelHover();
+    if (this.stickTimer !== null) {
+      window.clearInterval(this.stickTimer);
+      this.stickTimer = null;
+    }
     runAll(this.cleanups);
+  }
+
+  private pollRightStick(): void {
+    const { activeTarget, menuOpen, settings } = this.host.getState();
+    if (!activeTarget || menuOpen || !settings.enabled || isSideMenuOpen()) return;
+    let pads: (Gamepad | null)[];
+    try {
+      pads = Array.from(this.win.navigator.getGamepads?.() ?? []);
+    } catch {
+      return;
+    }
+    for (const pad of pads) {
+      if (!pad || !pad.connected || !pad.axes || pad.axes.length < 4) continue;
+      const ry = pad.axes[3];
+      if (typeof ry === "number" && Math.abs(ry) > RIGHT_STICK_DEADZONE) {
+        const normalized = (Math.abs(ry) - RIGHT_STICK_DEADZONE) / (1 - RIGHT_STICK_DEADZONE);
+        const delta = Math.round(Math.sign(ry) * Math.max(12, normalized * 36));
+        this.host.scrollDetails({ delta });
+        return;
+      }
+    }
   }
 
   cancelHover(): void {
@@ -132,11 +171,10 @@ export class ShortcutInput {
   }
 
   private handleKeyDown(evt: KeyboardEvent): void {
+    const target = evt.target as HTMLElement | null;
     if (evt.key === PREVIEW_KEY || evt.key === MEDIA_KEY || evt.key === MUTE_KEY) {
-      const target = evt.target as HTMLElement | null;
       if (evt.defaultPrevented || evt.isComposing || evt.ctrlKey || evt.metaKey ||
-          evt.altKey || evt.shiftKey || target?.isContentEditable ||
-          target?.closest?.('input, textarea, select, [role="textbox"], [role="searchbox"]')) return;
+          evt.altKey || evt.shiftKey || isEditableTarget(target)) return;
       this.host.setKeyboardActive(true);
       if (evt.key !== PREVIEW_KEY) this.handleMedia(evt, evt.key, evt.repeat);
       else if (!evt.repeat) this.togglePreview(evt);
@@ -144,7 +182,17 @@ export class ShortcutInput {
     }
     const { activeTarget, menuOpen } = this.host.getState();
     if (evt.key === "Escape" && activeTarget !== null && !menuOpen) {
+      capture(evt);
       this.host.dismiss();
+      return;
+    }
+    if ((evt.key === "PageDown" || evt.key === "PageUp") &&
+        activeTarget !== null && !menuOpen &&
+        !evt.defaultPrevented && !evt.ctrlKey && !evt.metaKey && !evt.altKey &&
+        !isEditableTarget(target) && this.host.shortcutsAllowed()) {
+      capture(evt);
+      this.host.setKeyboardActive(true);
+      this.host.scrollDetails({ page: evt.key === "PageDown" ? 1 : -1 });
       return;
     }
     if (evt.key === "ArrowUp" || evt.key === "ArrowDown" || evt.key === "ArrowLeft" || evt.key === "ArrowRight") {
@@ -159,11 +207,32 @@ export class ShortcutInput {
     const button = (evt.target as Element | null)?.closest<HTMLButtonElement>("button[data-dlp-action]");
     if (!button || button.disabled) return;
     const action = button.dataset.dlpAction;
-    const { activeTarget, focusedPrompt } = this.host.getState();
+    const {
+      activeTarget,
+      focusedPrompt,
+      activePreview,
+      settings,
+      activeMediaCycleIndex,
+      deferTrailer,
+      offline,
+      activeTrailerFailed,
+    } = this.host.getState();
     if (action === "preview" && !activeTarget && focusedPrompt) {
       this.togglePreview(evt, focusedPrompt.appId);
     } else if (action === "close" && activeTarget) {
       this.togglePreview(evt);
+    } else if (action === "audio" && activeTarget && this.host.shortcutsAllowed()) {
+      const media = mediaState(
+        activePreview,
+        settings,
+        activeMediaCycleIndex,
+        deferTrailer,
+        offline,
+        activeTrailerFailed
+      );
+      if (!media.trailer || activeTrailerFailed) return;
+      capture(evt);
+      this.host.toggleMute();
     } else if (action === "mute" || action === "cycle") {
       this.handleMedia(evt, action === "mute" ? MUTE_KEY : MEDIA_KEY);
     } else if (action === "open" && activeTarget && this.host.shortcutsAllowed()) {
@@ -179,10 +248,24 @@ export class ShortcutInput {
   }
 
   private handleMedia(evt: Event, input: number | string, repeat = false): void {
-    const { activeTarget, activePreview, settings, activeMediaCycleIndex, deferTrailer, offline } =
-      this.host.getState();
+    const {
+      activeTarget,
+      activePreview,
+      settings,
+      activeMediaCycleIndex,
+      deferTrailer,
+      offline,
+      activeTrailerFailed,
+    } = this.host.getState();
     if (!activeTarget) return;
-    const media = mediaState(activePreview, settings, activeMediaCycleIndex, deferTrailer, offline);
+    const media = mediaState(
+      activePreview,
+      settings,
+      activeMediaCycleIndex,
+      deferTrailer,
+      offline,
+      activeTrailerFailed
+    );
     const cycle = typeof input === "number"
       ? input === getShortcutButtonCode(media.cycle) : input === getShortcutLabel(media.cycle, MEDIA_KEY);
     const mute = typeof input === "number"

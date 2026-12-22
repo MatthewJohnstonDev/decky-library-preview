@@ -41,3 +41,12 @@ export function ShortcutIcon() {
     </svg>
   );
 }
+
+export function MixedReviewIcon({ className }: { className?: string }) {
+  return (
+    <svg className={className ? `dlp-icon ${className}` : "dlp-icon"} viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="12" r="9.5" />
+      <path d="M8 12h8" strokeWidth="2.4" />
+    </svg>
+  );
+}

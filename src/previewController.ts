@@ -1,4 +1,5 @@
 import { notifyConnectionRestored } from "./api";
+import { DETAILS_SCROLL_EVENT } from "./utils/detailsLayout";
 import { CardFocus } from "./controller/cardFocus";
 import { FocusWatcher } from "./controller/focusWatcher";
 import { listen, runAll } from "./controller/listen";
@@ -122,6 +123,7 @@ class PreviewController {
   private settingsUnsub: (() => void) | null = null;
   private fallbackUnmount: (() => void) | null = null;
   private mountFallbackFn: FallbackMountFn | null = null;
+  private mutedBeforeMenu: { prev: boolean | null } | null = null;
 
   getState(): PreviewOverlayState {
     return this.state;
@@ -136,13 +138,18 @@ class PreviewController {
   }
 
   private setState(patch: Partial<PreviewOverlayState>, layoutChanged = false): void {
-    if ("activeTarget" in patch) this.loader.targetChanged();
+    if ("activeTarget" in patch) {
+      this.loader.targetChanged();
+      if (!("activeTrailerFailed" in patch)) patch.activeTrailerFailed = false;
+    }
     if (patch.sessionOpen === false) {
       this.sessionPage = null;
+      this.mutedBeforeMenu = null;
       this.clearTrailerTimer();
       patch.deferTrailer = false;
       patch.cachedHeader = null;
       patch.menuOpen = false;
+      patch.activeTrailerFailed = false;
     }
     const menuChanged = "menuOpen" in patch && patch.menuOpen !== this.state.menuOpen;
     this.state = { ...this.state, ...patch };
@@ -218,7 +225,10 @@ class PreviewController {
     const previous = this.state.settings;
     const resetMedia = next.playbackMode !== previous.playbackMode || next.reduceMotion !== previous.reduceMotion;
     if (resetMedia) this.clearTrailerTimer();
-    this.setState({ settings: next, ...(resetMedia && { activeMediaCycleIndex: 0, deferTrailer: false }) });
+    this.setState({
+      settings: next,
+      ...(resetMedia && { activeMediaCycleIndex: 0, deferTrailer: false, activeTrailerFailed: false }),
+    });
     this.attached?.watcher.settingsChanged();
     this.loader.settingsChanged(previous, next);
     if (!next.enabled) this.dismissPreview("disabled");
@@ -361,6 +371,7 @@ class PreviewController {
       togglePreview: (promptedAppId) => this.togglePreview(promptedAppId),
       cycleMedia: () => this.cycleActiveMedia(),
       toggleMute: () => this.toggleActiveTrailerMute(),
+      scrollDetails: (options) => this.scrollActiveDetails(options),
       dismiss: () => this.dismissPreview("dismissed-input", true),
     });
   }
@@ -469,12 +480,14 @@ class PreviewController {
     const track = sessionOpen || settings.showTriggerPrompt || diagnosticsStore.observing;
     watcher.observe(routeAllowed && track);
     const overlay = routeAllowed && !sideMenu && track ? getSteamOverlay(win.document) : null;
-    // Focus moves into Steam's context menu, so keep showing the same game until it closes.
+    // Focus moves into Steam's context menu, so keep showing the same game until it closes,
+    // muting trailer audio while the menu owns focus and restoring the prior mute choice after.
     if (overlay === "menu" && sessionOpen) {
       this.clearStickyTimers();
       this.scheduleTrailer();
       if (!this.state.menuOpen) {
-        this.setState({ menuOpen: true });
+        this.mutedBeforeMenu = { prev: this.state.activeTrailerMuted };
+        this.setState({ menuOpen: true, activeTrailerMuted: true });
         diagnosticsStore.update({ lastState: "context-menu" });
       }
       return;
@@ -487,7 +500,14 @@ class PreviewController {
       }
       return;
     }
-    if (this.state.menuOpen) this.setState({ menuOpen: false });
+    if (this.state.menuOpen) {
+      const restored = this.mutedBeforeMenu;
+      this.mutedBeforeMenu = null;
+      this.setState({
+        menuOpen: false,
+        ...(restored ? { activeTrailerMuted: restored.prev } : {}),
+      });
+    }
 
     const match = focus.resolve();
     const previous = this.currentFocusedMatch;
@@ -537,10 +557,12 @@ class PreviewController {
       return;
     }
     if (settled?.element === element && settled.appId === appId) {
+      this.clearTestTimer();
       this.activateCard(match, { preserveMute: true });
       return;
     }
     if (unchanged && this.stickySwitchTimerId !== null) return;
+    this.clearTestTimer();
     this.clearStickyTimers();
     this.clearTrailerTimer();
     this.candidateEl = element;
@@ -631,8 +653,26 @@ class PreviewController {
 
   // ---- Media, caches and timers ----
 
+  setTrailerFailed(failed: boolean): void {
+    if (!this.state.activeTarget || this.state.activeTrailerFailed === failed) return;
+    this.setState({ activeTrailerFailed: failed });
+  }
+
+  private scrollActiveDetails(options: { delta?: number; page?: number }): void {
+    const win = this.attached?.win;
+    if (!win || !this.state.activeTarget || this.state.menuOpen) return;
+    this.clearTestTimer();
+    try {
+      const CustomEvt = (win as Window & { CustomEvent?: typeof CustomEvent }).CustomEvent ?? CustomEvent;
+      win.dispatchEvent(new CustomEvt(DETAILS_SCROLL_EVENT, { detail: options }));
+    } catch {
+      // Ignore synthetic windows without CustomEvent support
+    }
+  }
+
   private toggleActiveTrailerMute(): void {
     if (!this.state.activeTarget) return;
+    this.clearTestTimer();
     const currentMuted =
       this.state.activeTrailerMuted ?? this.state.settings.muteTrailer;
     this.setState({ activeTrailerMuted: !currentMuted });
@@ -640,9 +680,11 @@ class PreviewController {
 
   private cycleActiveMedia(): void {
     if (!this.state.activeTarget) return;
+    this.clearTestTimer();
     this.clearTrailerTimer();
     this.setState({
       deferTrailer: false,
+      activeTrailerFailed: false,
       activeMediaCycleIndex: this.state.activeMediaCycleIndex + 1,
     });
   }
@@ -682,12 +724,18 @@ class PreviewController {
 
   /**
    * Close QAM and display a 6-second test preview using real backend data.
+   * Any user interaction cancels the auto-close timer so it becomes an ordinary session.
+   * Returns an immediate error message when prerequisites are not met, or null if started.
    */
-  triggerTestPreview(): void {
+  triggerTestPreview(onResult?: (feedback: string | null) => void): string | null {
+    if (!this.state.settings.enabled) {
+      diagnosticsStore.update({ lastState: "test-disabled" });
+      return "Enable Library Preview first.";
+    }
     const spWin = this.attached?.win || resolveSPWindow();
     if (!spWin || !spWin.document?.body) {
       diagnosticsStore.update({ lastState: "test-failed-no-sp" });
-      return;
+      return "Open Home or Library in Gaming Mode first.";
     }
 
     if (this.state.portalContainer === null) {
@@ -695,23 +743,37 @@ class PreviewController {
     }
 
     const page = getCurrentPathname(spWin);
-    if (!isPreviewAllowedOnRoute(page, this.state.settings)) return;
+    if (!isPreviewAllowedOnRoute(page, this.state.settings)) {
+      diagnosticsStore.update({ lastState: "test-blocked-route" });
+      return "Switch to an enabled Home or Library page, then try again.";
+    }
 
     closeSideMenusSafe();
     this.clearTestTimer();
     // Steam restores card focus asynchronously after closing Quick Access.
-    const deadline = Date.now() + 1000;
+    const deadline = Date.now() + 1500;
     const tryOpen = () => {
       this.testTimerId = null;
       if (getCurrentPathname(spWin) !== page ||
-          !isPreviewAllowedOnRoute(page, this.state.settings)) return;
+          !isPreviewAllowedOnRoute(page, this.state.settings)) {
+        onResult?.("Left the Home or Library page before Preview could open.");
+        return;
+      }
       if (this.openFocusedCard()) {
+        onResult?.(null);
         this.testTimerId = window.setTimeout(() => this.dismissPreview("test-finished"), TEST_PREVIEW_MS);
       } else if (Date.now() < deadline) {
         this.testTimerId = window.setTimeout(tryOpen, 100);
+      } else {
+        diagnosticsStore.update({
+          lastState: "test-failed-no-focus",
+          lastError: "Focus did not return to a game card after closing Quick Access.",
+        });
+        onResult?.("Couldn’t find a focused game card. Highlight a game and press your Preview button.");
       }
     };
     tryOpen();
+    return null;
   }
 
   private openFocusedCard(): boolean {

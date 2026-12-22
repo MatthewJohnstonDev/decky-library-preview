@@ -1369,3 +1369,120 @@ test("a failed shortcut opt-in blocks only shortcut names", async t => {
   await flush();
   assert.deepEqual(calls.filter(c => c[0] === "get_hltb_time"), [["get_hltb_time", 42, "Game 42", false]]);
 });
+
+test("context menu mutes trailer audio while open and restores the prior mute choice on close", async t => {
+  const { api, win, card, element, events, frame, toggle } = await setup(t);
+  api.get_preview_details = appId => ({ appId, status: "ok", trailer: { mp4Url: "a" } });
+  const press = button => {
+    let prevented = false;
+    events.vgp_onbuttondown({
+      detail: { button },
+      preventDefault() { prevented = true; },
+      stopPropagation() {},
+    });
+    return prevented;
+  };
+  const focus = el => { win.document.activeElement = el; events.focusin({ target: el }); frame(); };
+  let menus = [];
+  let overlays = [];
+  const origQuery = win.document.querySelectorAll;
+  win.document.querySelectorAll = q =>
+    q.includes("BasicUIContextMenu") ? menus : q.includes("Overlay") ? overlays : origQuery(q);
+
+  toggle();
+  await flush();
+  assert.equal(state().activeTrailerMuted, null);
+  // Unmute trailer first (Y = 4).
+  assert.equal(press(4), true);
+  assert.equal(state().activeTrailerMuted, false);
+
+  const menu = {
+    nodeType: 1, tagName: "DIV", className: "BasicUIContextMenu",
+    getBoundingClientRect: () => ({ left: 10, top: 10, width: 200, height: 200, right: 210, bottom: 210 }),
+    contains: () => true,
+  };
+  const overlay = { ...menu, className: "Overlay", style: { zIndex: "1500" } };
+  menus = [menu];
+  overlays = [overlay];
+  focus(element());
+  assert.equal(state().menuOpen, true);
+  assert.equal(state().activeTrailerMuted, true);
+
+  menus = [];
+  overlays = [];
+  focus(card);
+  assert.equal(state().menuOpen, false);
+  assert.equal(state().activeTrailerMuted, false);
+});
+
+test("Escape consumes the event on dismiss, PageDown scrolls details, and failed trailers release mute", async t => {
+  const { api, win, events, toggle, key } = await setup(t);
+  api.get_preview_details = appId => ({
+    appId, status: "ok", trailers: [{ mp4Url: "a" }, { mp4Url: "b" }], screenshots: ["s1"],
+  });
+  const press = button => {
+    let prevented = false;
+    events.vgp_onbuttondown({
+      detail: { button },
+      preventDefault() { prevented = true; },
+      stopPropagation() {},
+    });
+    return prevented;
+  };
+  const scrollEvents = [];
+  win.dispatchEvent = evt => { scrollEvents.push(evt.detail); return true; };
+
+  toggle();
+  await flush();
+
+  // PageDown dispatches a scroll request and consumes the event.
+  assert.equal(key("PageDown"), true);
+  assert.equal(key("PageUp"), true);
+  assert.deepEqual(scrollEvents, [{ page: 1 }, { page: -1 }]);
+
+  // Trailer failure releases mute shortcut until cycling to the next media item.
+  controller.setTrailerFailed(true);
+  assert.equal(state().activeTrailerFailed, true);
+  assert.equal(press(4), false);
+  assert.equal(key("F5"), false);
+  assert.equal(press(15), true); // L3 cycles to next trailer and clears failed flag
+  assert.equal(state().activeTrailerFailed, false);
+  assert.equal(press(4), true);
+
+  // Direct audio badge click works even when the mute shortcut is set to Disabled.
+  await settingsStore.setPatch({ muteShortcut: "none" });
+  assert.equal(key("F5"), false);
+  let prevented = false;
+  events.click({
+    button: 0,
+    target: { closest: () => ({ dataset: { dlpAction: "audio" }, disabled: false }) },
+    defaultPrevented: false,
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => {},
+  });
+  assert.equal(prevented, true);
+
+  // Escape consumes the event when dismissing an open preview.
+  assert.equal(key("Escape"), true);
+  assert.equal(state().sessionOpen, false);
+});
+
+test("Test Preview reports unmet prerequisites and stays open once the user interacts", async t => {
+  const { api, key } = await setup(t);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  api.get_preview_details = appId => ({ appId, status: "ok", trailer: { mp4Url: "a" } });
+
+  await settingsStore.setPatch({ enabled: false });
+  assert.match(controller.triggerTestPreview() ?? "", /Enable Library Preview/);
+
+  await settingsStore.setPatch({ enabled: true });
+  assert.equal(controller.triggerTestPreview(), null);
+  await flush();
+  assert.equal(state().sessionOpen, true);
+
+  // Interacting cancels the 6-second auto-close timer.
+  assert.equal(key("F5"), true);
+  t.mock.timers.tick(7000);
+  await flush();
+  assert.equal(state().sessionOpen, true);
+});
